@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// ExtractSignatures returns the signatures*.xml entries from a container,
+// ExtractSignatures returns the signature files (META-INF/*signatures*.xml) of a container,
 // including a fileless one. The returned File.Data is suitable to pass to
 // AddSignature.
 //

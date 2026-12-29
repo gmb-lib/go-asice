@@ -45,6 +45,12 @@ another. Bump if you read containers you did not build.
   folder entries and other files under `META-INF/` are kept byte for byte; before, only the
   `mimetype`, the supplied documents, the manifest and `signatures*.xml` were written.
 
+- **Signature files are read under every name the ASiC-E form allows, `META-INF/*signatures*.xml`.** Only
+  `signatures.xml` and `signatures<N>.xml` were read, so a container whose files are called
+  `edoc-signatures-S1.xml`, as signing programs in use write them, looked unsigned to `Inspect` and
+  gave `ErrNoSignatures` from `ExtractSignatures`. `CheckReferences` and `AddDocuments` see these
+  signatures too. A caller that counts signatures will find more of them in such files.
+
 ### What a caller has to do
 
 - Nothing for containers that signing programs write. A caller that maps errors gets

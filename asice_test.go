@@ -921,3 +921,52 @@ func TestAddDocuments_RoundTrip(t *testing.T) {
 		t.Fatalf("round-trip: signatures0.xml was modified by AddDocuments")
 	}
 }
+
+// Signing programs name their signature files in ways of their own.
+func TestSignatureFilesOfOtherPrograms(t *testing.T) {
+	docs := sampleDocs()
+	named := func(names ...string) []byte {
+		entries := []zipEntry{{name: mimetypePath, content: []byte(MimeType), method: zip.Store}}
+		for _, d := range docs {
+			entries = append(entries, zipEntry{name: d.Name, content: d.Data, method: zip.Deflate})
+		}
+		for _, n := range names {
+			entries = append(entries, zipEntry{name: n, content: makeXAdES(t, docs, xadesOpts{id: "S1"}), method: zip.Deflate})
+		}
+		return buildZip(t, entries)
+	}
+
+	for _, name := range []string{
+		"META-INF/edoc-signatures-S1.xml", "META-INF/signatures-1.xml", "META-INF/ASiCsignatures.xml", "META-INF/signatures001.xml",
+	} {
+		container := named(name)
+		_, signatures, _, err := Inspect(container)
+		if err != nil || len(signatures) != 1 || signatures[0].Path != name {
+			t.Errorf("%s: Inspect = %+v, %v", name, signatures, err)
+			continue
+		}
+		files, err := ExtractSignatures(container)
+		if err != nil {
+			t.Errorf("%s: ExtractSignatures: %v", name, err)
+			continue
+		}
+		if err := CheckReferences(docs, files); err != nil {
+			t.Errorf("%s: CheckReferences: %v", name, err)
+		}
+	}
+
+	for _, name := range []string{"META-INF/manifest.xml", "META-INF/signature.p7s", "META-INF/old/signatures0.xml", "signatures0.xml"} {
+		if isSignatureFile(name) {
+			t.Errorf("%s is taken for a signature file", name)
+		}
+	}
+
+	// A further signature gets a name of its own beside theirs.
+	both, err := AddSignature(named("META-INF/edoc-signatures-S1.xml"), makeXAdES(t, docs, xadesOpts{id: "S2"}))
+	if err != nil {
+		t.Fatalf("AddSignature: %v", err)
+	}
+	if _, signatures, _, err := Inspect(both); err != nil || len(signatures) != 2 || signatures[1].Path != "META-INF/signatures0.xml" {
+		t.Errorf("after AddSignature: %+v, %v", signatures, err)
+	}
+}

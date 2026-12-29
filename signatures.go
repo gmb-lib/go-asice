@@ -8,9 +8,14 @@ import (
 	"strconv"
 )
 
-// signatureFileRE matches a META-INF signature file and captures its numeric
-// index. A bare "signatures.xml" (no digits) is treated as index 0.
-var signatureFileRE = regexp.MustCompile(`^META-INF/signatures(\d*)\.xml$`)
+// signatureFileRE matches every name the ASiC-E form gives a XAdES signature
+// file, META-INF/*signatures*.xml. Signing programs number them in ways of their
+// own, such as edoc-signatures-S1.xml.
+var signatureFileRE = regexp.MustCompile(`^META-INF/[^/]*signatures[^/]*\.xml$`)
+
+// signatureIndexRE captures the numeric index of a signature file named as this
+// package names them. A bare "signatures.xml" (no digits) is treated as index 0.
+var signatureIndexRE = regexp.MustCompile(`^META-INF/signatures(\d*)\.xml$`)
 
 // signatureFileName returns the in-container path for the signature file at the
 // given index, e.g. index 0 -> "META-INF/signatures0.xml".
@@ -25,11 +30,12 @@ func isSignatureFile(name string) bool {
 
 // nextSignatureIndex derives the next free signature-file index by scanning the
 // existing entry names: it returns one past the highest index in use, or
-// 0 if there are no signature files yet. The caller never supplies the index.
+// 0 if there are no signature files yet. Files named in another way leave the
+// numbers free. The caller never supplies the index.
 func nextSignatureIndex(names []string) int {
 	next := 0
 	for _, n := range names {
-		m := signatureFileRE.FindStringSubmatch(n)
+		m := signatureIndexRE.FindStringSubmatch(n)
 		if m == nil {
 			continue
 		}
