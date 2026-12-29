@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"testing"
 )
 
@@ -21,7 +22,14 @@ func buildZip(t *testing.T, entries []zipEntry) []byte {
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
 	for _, e := range entries {
-		w, err := zw.CreateHeader(&zip.FileHeader{Name: e.name, Method: e.method})
+		// A file that is not packed carries its size in front, as in real containers.
+		header, create := &zip.FileHeader{Name: e.name, Method: e.method}, zw.CreateHeader
+		if e.method == zip.Store {
+			create = zw.CreateRaw
+			header.CRC32 = crc32.ChecksumIEEE(e.content)
+			header.CompressedSize64, header.UncompressedSize64 = uint64(len(e.content)), uint64(len(e.content))
+		}
+		w, err := create(header)
 		if err != nil {
 			t.Fatalf("create %q: %v", e.name, err)
 		}

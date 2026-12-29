@@ -13,7 +13,12 @@ import (
 // documents and one or more XAdES signature files, returning the raw .asice
 // bytes.
 //
-// Unless opts.SkipReferenceCheck is set, it first verifies (via CheckReferences)
+// Document names must be bare container-root paths: non-empty, safe (no
+// absolute paths or ".." segments), not "mimetype" or under "META-INF/", and no
+// two the same ("a.pdf" and "./a.pdf" are one name) — violations return an error
+// wrapping ErrBadDocumentName, also when opts.SkipReferenceCheck is set.
+//
+// Unless opts.SkipReferenceCheck is set, it then verifies (via CheckReferences)
 // that the signatures reference exactly the supplied documents. The ZIP is laid
 // out per ETSI EN 319 162-1: an uncompressed "mimetype" entry first, the
 // documents in the container root, then META-INF/manifest.xml and one
@@ -27,6 +32,9 @@ func BuildContainer(docs, signatures []File, opts *BuildOptions) ([]byte, error)
 	}
 	if len(signatures) == 0 {
 		return nil, ErrNoSignatures
+	}
+	if err := checkDocumentNames(docs); err != nil {
+		return nil, err
 	}
 	if !opts.SkipReferenceCheck {
 		if err := CheckReferences(docs, signatures); err != nil {
@@ -92,15 +100,8 @@ func BuildUnsigned(docs []File) ([]byte, error) {
 	if len(docs) == 0 {
 		return nil, ErrNoDocuments
 	}
-	seen := make(map[string]bool, len(docs))
-	for _, d := range docs {
-		if !safePath(d.Name) || !isDataObject(d.Name) {
-			return nil, fmt.Errorf("%w: %q", ErrBadDocumentName, d.Name)
-		}
-		if seen[d.Name] {
-			return nil, fmt.Errorf("%w: duplicate %q", ErrBadDocumentName, d.Name)
-		}
-		seen[d.Name] = true
+	if err := checkDocumentNames(docs); err != nil {
+		return nil, err
 	}
 
 	manifest, err := buildManifest(docs).render()
@@ -140,12 +141,8 @@ func BuildUnsigned(docs []File) ([]byte, error) {
 // The container is read under the decompression Limits (DefaultLimits unless
 // overridden via opts).
 func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error) {
-	zr, err := zip.NewReader(bytes.NewReader(container), int64(len(container)))
+	zr, b, err := openContainer(container, opts)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidContainer, err)
-	}
-	b := newBudget(effectiveLimits(opts))
-	if err := b.checkArchive(zr); err != nil {
 		return nil, err
 	}
 
@@ -201,18 +198,15 @@ func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error
 // inner files, not the container blob as a whole. It performs no signature
 // verification.
 //
-// It returns ErrInvalidContainer if the bytes are not a readable container, or
+// It returns ErrInvalidContainer if the bytes are not a readable container (the
+// error also wraps ErrDuplicateEntry when two entries have one name), or
 // ErrNoDocuments if the container holds no data objects (e.g. a fileless one).
 //
 // The container is read under the decompression Limits (DefaultLimits unless
 // overridden via opts).
 func DataObjects(container []byte, opts ...Option) ([]File, error) {
-	zr, err := zip.NewReader(bytes.NewReader(container), int64(len(container)))
+	zr, b, err := openContainer(container, opts)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidContainer, err)
-	}
-	b := newBudget(effectiveLimits(opts))
-	if err := b.checkArchive(zr); err != nil {
 		return nil, err
 	}
 	objects, _, err := readEntries(zr, b)

@@ -38,6 +38,8 @@ There is no bug-bounty programme. We are grateful anyway, and we say so publicly
 - `CheckReferences` reporting that the signatures cover exactly the supplied documents when they do
   not — a filename or digest mismatch that passes. This is the library's one integrity claim, so a
   false pass here is its worst possible failure.
+- A container that two readers read differently being taken: one that holds two entries of one name,
+  or in which a reader from the front finds other files than one that goes by the directory.
 - `AddDocuments` inserting a data object whose bytes do not match the digest the signature
   references, completing a hash-only container with the wrong file.
 - `AddSignature` or `CoSign` producing a container in which an existing signature is dropped,

@@ -4,6 +4,59 @@ Notable changes to this library, newest first. Versions are git tags; this file 
 for whoever bumps the dependency — what changed, and what it means for code that already
 uses it.
 
+## v1.7.0
+
+**A container that two readers could read differently is now refused.** A ZIP may hold two entries
+called `contract.pdf`: the reference check compared one of them with the signature, while a caller
+reading the file by name could be handed the other. And a ZIP names its files in more than one
+place, in front of each file and in the directory at its end: in a made archive a validator that
+reads from the front checks one document, and this library, which goes by the directory, hands out
+another. Bump if you read containers you did not build.
+
+### Refused now, accepted before
+
+- **`Inspect`, `DataObjects`, `ExtractSignatures`, `AddSignature`, `CoSign` and `AddDocuments`**
+  refuse a container with two entries of one name: documents, signature files, the manifest or the
+  `mimetype`. Folder entries are not compared. The error wraps `ErrInvalidContainer` and the new
+  `ErrDuplicateEntry`, and names the entry.
+- **The same functions take an archive only in the plain form that every reader reads alike**:
+  files from the first byte on, one behind the other, each with the name, sizes and packing the
+  directory gives it, then the directory, then its end, once. Refused are a file left out of the
+  directory, bytes in front of, between or behind the parts, a second size or name, an encrypted
+  file, a packing other than none or Deflate, and a name that is not UTF-8. The error wraps
+  `ErrInvalidContainer` and the new `ErrAmbiguousArchive`. To see where a file ends, its data is
+  unpacked and not kept; past 1 GiB in all the answer is `ErrTooLarge`. A file that does not fit its
+  checksum is refused with `ErrInvalidContainer`, also by `Inspect`.
+- **Two names are one** when they are equal after backslashes are read as slashes and the path is
+  cleaned: `contract.pdf`, `./contract.pdf` and `.\contract.pdf`. Letter case is kept, so `A.txt`
+  and `a.txt` remain two names.
+- **`CheckReferences`, `BuildContainer` and `AddDocuments`** refuse two documents of one name with
+  `ErrBadDocumentName`.
+- **`AddDocuments`** compares a document with what every signature in the container records for it, not with the
+  last one alone, and does so for a document the container already holds (`ErrDigestMismatch`). One
+  that no signature refers to is refused (`ErrFilenameMismatch`).
+- **`BuildContainer` and `AddDocuments`** hold document names to the rules `BuildUnsigned` already
+  had (safe, not reserved, not a folder's), `BuildContainer` also with `SkipReferenceCheck`.
+  `BuildUnsigned` now compares and reserves names by the rule above.
+
+### Fixed
+
+- **`AddDocuments` no longer drops what the container already held.** Data objects that were there,
+  folder entries and other files under `META-INF/` are kept byte for byte; before, only the
+  `mimetype`, the supplied documents, the manifest and `signatures*.xml` were written.
+
+### What a caller has to do
+
+- Nothing for containers that signing programs write. A caller that maps errors gets
+  `ErrInvalidContainer` as before, and can tell these cases with `errors.Is` and
+  `ErrDuplicateEntry` or `ErrAmbiguousArchive`: both are worth a security event.
+- A program that writes containers with Go's `archive/zip` should write the `mimetype` with
+  `CreateRaw`: through `CreateHeader` an entry that is not packed gets its size behind it, which some
+  readers cannot read, and which is refused here.
+- **`Sniff` does not compare names** and still passes such a container: follow it with `Inspect`.
+- A caller that builds containers from uploaded files should expect `ErrBadDocumentName` for two
+  uploads of one name.
+
 ## v1.6.6
 
 **Requires Go 1.27.5** (was 1.27.4), so a consumer on an older toolchain will not build this version. No source change and no dependency change: every exported symbol, signature and behaviour is as in v1.6.5.

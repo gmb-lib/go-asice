@@ -260,7 +260,8 @@ func decodeURI(uri string) string {
 //
 // On mismatch it returns an error wrapping one of ErrFileCountMismatch,
 // ErrFilenameMismatch, or ErrDigestMismatch (or ErrMalformedXAdES /
-// ErrUnsupportedDigest while parsing).
+// ErrUnsupportedDigest while parsing). Two documents of one name ("a.pdf" and
+// "./a.pdf" are one) return an error wrapping ErrBadDocumentName.
 func CheckReferences(docs, signatures []File) error {
 	if len(docs) == 0 {
 		return ErrNoDocuments
@@ -270,7 +271,12 @@ func CheckReferences(docs, signatures []File) error {
 	}
 
 	byName := make(map[string]File, len(docs))
+	seen := make(map[string]bool, len(docs))
 	for _, d := range docs {
+		if seen[entryName(d.Name)] {
+			return fmt.Errorf("%w: duplicate %q", ErrBadDocumentName, d.Name)
+		}
+		seen[entryName(d.Name)] = true
 		byName[d.Name] = d
 	}
 

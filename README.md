@@ -22,16 +22,16 @@ the dependency surface to the standard library.
 
 | Function | Purpose |
 |---|---|
-| `BuildContainer(docs, signatures, opts) ([]byte, error)` | Assemble a new `.asice` from 1..N documents + 1..N XAdES signatures. |
+| `BuildContainer(docs, signatures, opts) ([]byte, error)` | Assemble a new `.asice` from 1..N documents + 1..N XAdES signatures. Validates names as `BuildUnsigned` does, also with `SkipReferenceCheck`. |
 | `BuildUnsigned(docs) ([]byte, error)` | Assemble a signature-less `.asice` holding 1..N documents (mimetype + data objects + manifest, no `signatures*.xml`). Fixes the data-object order up front; the first signature is then added like any parallel one (`AddSignature` / `CoSign`). Validates names (safe, non-reserved, unique — `ErrBadDocumentName`). |
 | `AddSignature(container, newSignature) ([]byte, error)` | Add a parallel (co-) signature to an existing `.asice` — including one with **zero** signatures so far; derives the next `signatures*.xml` index itself. |
 | `CoSign(original, fileless) ([]byte, error)` | Add the signature(s) from a fileless (hash-only) container as parallel co-signature(s) on a complete container; one-call `ExtractSignatures` + `AddSignature`. |
-| `AddDocuments(container, docs) ([]byte, error)` | Complete a fileless (hash-signed) container by inserting the data objects; verifies filename and digest before inserting. |
+| `AddDocuments(container, docs) ([]byte, error)` | Complete a fileless (hash-signed) container by inserting the data objects; verifies filename and digest before inserting. Keeps every other entry the container holds; validates the supplied names as `BuildUnsigned` does. |
 | `ExtractSignatures(container) ([]File, error)` | Return the `signatures*.xml` entries from a container (including a fileless one); output is suitable for `AddSignature`. |
 | `DataObjects(container) ([]File, error)` | Return the container-root data objects (signed files) with their bytes; use to recompute the digests a co-signature must reference. |
 | `Inspect(container) (Manifest, []SignatureInfo, []DataObject, error)` | Enumerate manifest, signatures, and data objects. |
-| `CheckReferences(docs, signatures) error` | Verify signatures reference exactly the supplied documents (count + filename + SHA-2 digest). |
-| `Sniff(data) error` | Strict outer-shape check for untrusted bytes: ZIP magic at offset 0 (rejects prefixed/polyglot files) + a `mimetype` first entry, stored uncompressed, with the exact ASiC-E media type. Shape only — no signature or crypto checks. |
+| `CheckReferences(docs, signatures) error` | Verify signatures reference exactly the supplied documents (count + filename + SHA-2 digest). Two documents of one name are refused (`ErrBadDocumentName`). |
+| `Sniff(data) error` | Strict outer-shape check for untrusted bytes: ZIP magic at offset 0 (rejects prefixed/polyglot files) + a `mimetype` first entry, stored uncompressed, with the exact ASiC-E media type. Shape only — no signature or crypto checks, and entry names are not compared there: `Inspect` does that. |
 | `IsZip(data) bool` | ZIP local-file-header magic at offset 0 (byte check only). Combine with `Sniff` to tell "plain ZIP" apart from "ASiC-E". |
 
 ### Reading untrusted containers — decompression limits
@@ -51,6 +51,21 @@ _, _, _, err := asice.Inspect(data, asice.WithLimits(asice.Limits{MaxEntryBytes:
 
 A non-positive field in `WithLimits` keeps its default, so raising one limit
 never silently disables the others.
+
+A ZIP may hold two entries of one name, and a reader could then check one and
+hand out the other. Every function above except `Sniff` refuses such a container
+(`ErrInvalidContainer` and `ErrDuplicateEntry`). Names are compared with
+backslashes read as slashes and the path cleaned (`a.pdf` and `./a.pdf` are one
+name), letter case kept; folder entries are left out.
+
+A ZIP also names its files in more than one place: in front of each file, and in
+the directory at the end. In a made archive these differ, and a validator that
+reads from the front checks another document than this library, which goes by the
+directory, hands out. The same functions therefore take an archive only in the
+plain form that every reader reads alike, and refuse any other
+(`ErrInvalidContainer` and `ErrAmbiguousArchive`): one file behind the other from
+the first byte on, each as the directory says, then the directory and its end,
+with nothing between or behind them.
 
 ### Example
 
@@ -109,7 +124,9 @@ Mismatches return sentinel errors (use `errors.Is`):
 `ErrFileCountMismatch`, `ErrFilenameMismatch`, `ErrDigestMismatch`,
 `ErrSignatureTargetMismatch` (parallel signing), `ErrMalformedXAdES`,
 `ErrUnsupportedDigest`, `ErrInvalidContainer`, `ErrNoDocuments`,
-`ErrNoSignatures`, `ErrBadDocumentName` (unsigned build name validation),
+`ErrNoSignatures`, `ErrBadDocumentName` (document name validation),
+`ErrDuplicateEntry` (two entries of one name, with `ErrInvalidContainer`),
+`ErrAmbiguousArchive` (an archive with two readings, with `ErrInvalidContainer`),
 `ErrTooLarge` / `ErrTooManyEntries` (decompression limits).
 
 ## Scope / non-goals
