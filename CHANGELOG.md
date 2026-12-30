@@ -4,6 +4,24 @@ Notable changes to this library, newest first. Versions are git tags; this file 
 for whoever bumps the dependency — what changed, and what it means for code that already
 uses it.
 
+## v1.8.0
+
+**A signature that names a file by a SHA-1 digest is no longer taken by the reference check.**
+`CheckReferences`, and `BuildContainer`, which runs it, passed one, though the check is documented as
+one of SHA-2 digests. Only the digests of files are looked at, not the algorithm of the signature itself.
+
+### Refused now, accepted before
+
+- **A SHA-1 digest of a file** is refused by `CheckReferences` and `BuildContainer` with the new
+  `ErrSHA1Digest`, which `errors.Is` also takes for `ErrUnsupportedDigest`. The text names the
+  signature, the file and SHA-1. If your signer still makes such signatures, move it to SHA-256 or
+  stronger before you bump. `BuildContainer` with `SkipReferenceCheck` builds as before.
+
+Containers already signed with SHA-1 are read and filled as before: `Inspect`, `Coverage`,
+`ExtractSignatures`, `DataObjects` and `AddDocuments` are unchanged. `AddSignature` and `CoSign`
+are unchanged too and still take a new signature that names files by SHA-1: if you must refuse one
+there, look at the algorithm of its references yourself.
+
 ## v1.7.0
 
 **A container that two readers could read differently is now refused.** A ZIP may hold two entries

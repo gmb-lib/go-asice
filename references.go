@@ -512,14 +512,17 @@ func decodeURI(uri string) string {
 }
 
 // CheckReferences verifies that every supplied signature references exactly the
-// supplied documents: same count, same filenames, and a matching digest for
-// each document (pillar 6.1). It performs no cryptographic signature
+// supplied documents: same count, same filenames, and a matching SHA-2 digest
+// for each document (pillar 6.1). It performs no cryptographic signature
 // verification — only hashing and XML reading.
 //
 // On mismatch it returns an error wrapping one of ErrFileCountMismatch,
 // ErrFilenameMismatch, or ErrDigestMismatch (or ErrMalformedXAdES /
-// ErrUnsupportedDigest while parsing). Two documents of one name ("a.pdf" and
-// "./a.pdf" are one) return an error wrapping ErrBadDocumentName.
+// ErrUnsupportedDigest while parsing). A signature that names a document with a
+// SHA-1 digest is refused with ErrSHA1Digest, which errors.Is also takes for
+// ErrUnsupportedDigest, whether or not the digest fits. Two documents of one
+// name ("a.pdf" and "./a.pdf" are one) return an error wrapping
+// ErrBadDocumentName.
 func CheckReferences(docs, signatures []File) error {
 	if len(docs) == 0 {
 		return ErrNoDocuments
@@ -581,6 +584,9 @@ func checkSignatureRefs(sigName string, refs []Reference, byName map[string]File
 	// Digests: each reference's recorded digest must match the document bytes.
 	for _, ref := range refs {
 		doc := byName[ref.URI]
+		if ref.Algorithm == digestSHA1 {
+			return fmt.Errorf("signature %q, reference %q: %w", sigName, ref.URI, ErrSHA1Digest)
+		}
 		got, err := digests.of(ref.Algorithm, doc)
 		if err != nil {
 			return fmt.Errorf("signature %q, reference %q: %w", sigName, ref.URI, err)
