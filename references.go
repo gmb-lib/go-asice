@@ -49,7 +49,10 @@ type mergeRoom struct {
 
 // newMergeRoom is the room beside the entries a container already has.
 func newMergeRoom(limits Limits, entries int) *mergeRoom {
-	return &mergeRoom{limits: limits, bytes: limits.MaxTotalBytes, files: limits.MaxEntries - entries}
+	// What a merge writes is read as XML again.
+	bytes := min(limits.MaxTotalBytes, limits.MaxXMLBytes)
+
+	return &mergeRoom{limits: limits, bytes: bytes, files: limits.MaxEntries - entries}
 }
 
 // file takes the place of one more signature file.
@@ -80,19 +83,25 @@ func (r *mergeRoom) fits(n int64) error {
 // scope). The input may be a bare ds:Signature, a XAdESSignatures wrapper, or any
 // tree that contains them.
 func parseSignatures(data []byte) ([]parsedSignature, error) {
-	return scanSignatures(data, nil, &signatureCount{limit: DefaultLimits.MaxSignatures})
+	count := newSignatureCount(DefaultLimits)
+
+	return scanSignatures(data, nil, &count)
 }
 
 // scanSignatures is parseSignatures; with room given, every signature also gets
 // its own bytes, made complete with the namespaces it stood under.
 //
-// count is of the whole operation: every ds:Signature takes one of it, one
-// inside another too.
+// count is of the whole operation: the elements and attributes of data are taken
+// of it before data is decoded, and every ds:Signature, one inside another too,
+// takes one of the signatures. The bytes of data are counted by the caller.
 //
 // It uses a streaming decoder, so the signature bytes themselves are never
 // re-serialised and the canonicalised SignedInfo the signature covers is
 // preserved exactly.
 func scanSignatures(data []byte, room *mergeRoom, count *signatureCount) ([]parsedSignature, error) {
+	if err := count.markup(data); err != nil {
+		return nil, err
+	}
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	// Tolerate declared non-UTF-8 charsets by passing bytes through unchanged;
 	// XAdES is UTF-8 in practice and the data we read (URIs, base64 digests) is
@@ -542,8 +551,11 @@ func CheckReferences(docs, signatures []File) error {
 	}
 
 	digests := fileDigests{}
-	count := signatureCount{limit: DefaultLimits.MaxSignatures}
+	count := newSignatureCount(DefaultLimits)
 	for _, sf := range signatures {
+		if err := count.bytes(len(sf.Data)); err != nil {
+			return fmt.Errorf("signature %q: %w", sf.Name, err)
+		}
 		parsed, err := scanSignatures(sf.Data, nil, &count)
 		if err != nil {
 			return fmt.Errorf("signature %q: %w", sf.Name, err)

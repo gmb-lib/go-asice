@@ -144,6 +144,75 @@ func TestBuildContainerWithoutTheReferenceCheckTakesSHA1(t *testing.T) {
 	}
 }
 
+// oldContainer is a container that holds one signature made with SHA-1.
+func oldContainer(t *testing.T, docs []File) []byte {
+	t.Helper()
+	signature := signatureBy(t, "old.xml", docs, uriSHA1, uriSHA1)
+	container, err := BuildContainer(docs, []File{signature}, &BuildOptions{SkipReferenceCheck: true})
+	if err != nil {
+		t.Fatalf("BuildContainer: %v", err)
+	}
+
+	return container
+}
+
+// A new signature that names a file by SHA-1 is added to no container.
+func TestMergingRefusesANewSignatureMadeWithSHA1(t *testing.T) {
+	docs := sampleDocs()
+	unsigned, err := BuildUnsigned(docs)
+	if err != nil {
+		t.Fatalf("BuildUnsigned: %v", err)
+	}
+	good := signatureBy(t, "good.xml", docs, uriSHA256, uriSHA256)
+	old := signatureBy(t, "old.xml", docs, uriSHA256, uriSHA1)
+	fileless := func(signatures ...File) []byte {
+		for i := range signatures {
+			signatures[i].Name = fmt.Sprintf("META-INF/signatures%d.xml", i)
+		}
+
+		return withSignatures(t, nil, signatures...)
+	}
+
+	for name, container := range map[string][]byte{
+		"unsigned": unsigned, "signed": signedContainer(t, docs, "S0"), "signed with SHA-1": oldContainer(t, docs),
+	} {
+		got, err := AddSignature(container, old.Data)
+		if !errors.Is(err, ErrSHA1Digest) || !errors.Is(err, ErrUnsupportedDigest) || got != nil {
+			t.Errorf("%s, AddSignature: %d bytes, %v", name, len(got), err)
+		} else if !strings.Contains(err.Error(), "SHA-1") || !strings.Contains(err.Error(), `"report.pdf"`) {
+			t.Errorf("%q does not name the digest and the file", err)
+		}
+
+		// The good signature in front of it is not added either.
+		got, err = CoSign(container, fileless(good, old))
+		if got != nil {
+			t.Errorf("%s: a refused CoSign gave %d bytes", name, len(got))
+		}
+		refusedForSHA1(t, err, "report.pdf", "META-INF/signatures1.xml")
+	}
+}
+
+// What stands in a container already is not judged.
+func TestAnOldContainerTakesANewGoodSignature(t *testing.T) {
+	docs := sampleDocs()
+	old := oldContainer(t, docs)
+	good := signatureBy(t, "good.xml", docs, uriSHA256, uriSHA256)
+
+	added, err := AddSignature(old, good.Data)
+	if err != nil {
+		t.Fatalf("AddSignature: %v", err)
+	}
+	merged, err := CoSign(old, withSignatures(t, nil, File{Name: "META-INF/signatures0.xml", Data: good.Data}))
+	if err != nil {
+		t.Fatalf("CoSign: %v", err)
+	}
+	for name, container := range map[string][]byte{"AddSignature": added, "CoSign": merged} {
+		if got, err := ExtractSignatures(container); err != nil || len(got) != 2 {
+			t.Errorf("%s: %d signatures, %v", name, len(got), err)
+		}
+	}
+}
+
 // A container signed with SHA-1 long ago is read and filled as any other.
 func TestOldContainerSignedWithSHA1IsReadAndFilled(t *testing.T) {
 	docs := sampleDocs()

@@ -25,14 +25,19 @@ func ExtractSignatures(container []byte, opts ...Option) ([]File, error) {
 		if !isSignatureFile(f.Name) {
 			continue
 		}
-		data, err := b.readEntry(f)
+		data, err := b.readXML(f)
 		if err != nil {
 			return nil, err
 		}
-		// Under another name than the usual ones, it is looked into.
-		if !usualSignatureRE.MatchString(f.Name) {
+		// Under another name than the usual ones, it is looked into; under a
+		// usual one, its elements and attributes are counted all the same.
+		if usualSignatureRE.MatchString(f.Name) {
+			if err := b.signatures.markup(data); err != nil {
+				return nil, err
+			}
+		} else {
 			_, isSignature, err := readSignatures(f.Name, data, &b.signatures)
-			if errors.Is(err, ErrTooManySignatures) {
+			if errors.Is(err, ErrTooManySignatures) || errors.Is(err, ErrTooLarge) {
 				return nil, err
 			}
 			if !isSignature {
@@ -56,7 +61,8 @@ func ExtractSignatures(container []byte, opts ...Option) ([]File, error) {
 //
 // The co-signature(s) must reference exactly the data objects the original
 // container already holds (same filenames and digests); otherwise an error
-// wrapping ErrSignatureTargetMismatch is returned. The original's data objects
+// wrapping ErrSignatureTargetMismatch is returned, and a SHA-1 digest of a file
+// in a co-signature is refused with ErrSHA1Digest. The original's data objects
 // and prior signatures are copied byte-for-byte, so previously valid signatures
 // remain valid, and each added signature file is given the next free index.
 func CoSign(original, fileless []byte, opts ...Option) ([]byte, error) {
@@ -67,7 +73,7 @@ func CoSign(original, fileless []byte, opts ...Option) ([]byte, error) {
 	updated := original
 	for _, s := range sigs {
 		if updated, err = AddSignature(updated, s.Data, opts...); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("signature %q: %w", s.Name, err)
 		}
 	}
 	return updated, nil
@@ -105,7 +111,7 @@ func AddDocuments(container []byte, docs []File, opts ...Option) ([]byte, error)
 		if !isSignatureFile(f.Name) {
 			continue
 		}
-		data, err := b.readEntry(f)
+		data, err := b.readXML(f)
 		if err != nil {
 			return nil, err
 		}
@@ -186,11 +192,11 @@ func AddDocuments(container []byte, docs []File, opts ...Option) ([]byte, error)
 		if f.Name != manifestPath {
 			continue
 		}
-		data, err := b.readEntry(f)
+		data, err := b.readXML(f)
 		if err != nil {
 			return nil, err
 		}
-		existingManifest, err = parseManifest(data, b.manifestRows())
+		existingManifest, err = parseManifest(data, b.manifestRows(), &b.signatures)
 		if err != nil {
 			return nil, err
 		}

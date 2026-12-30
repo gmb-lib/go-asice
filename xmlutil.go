@@ -9,8 +9,8 @@ import (
 	"hash"
 )
 
-// digestSHA1 is the DigestMethod of SHA-1: read in old containers, refused by
-// CheckReferences.
+// digestSHA1 is the DigestMethod of SHA-1: read in old containers, refused in
+// the reference check and in a signature that is to be added.
 const digestSHA1 = "http://www.w3.org/2000/09/xmldsig#sha1"
 
 // digestAlgorithms maps XML-DSig / xmlenc DigestMethod algorithm URIs to a hash

@@ -81,16 +81,16 @@ func Coverage(container []byte, opts ...Option) (ContainerCoverage, error) {
 	for _, f := range zr.File {
 		switch {
 		case f.Name == manifestPath:
-			data, err := b.readEntry(f)
+			data, err := b.readXML(f)
 			if err != nil {
 				return none, err
 			}
-			if _, err := parseManifest(data, b.manifestRows()); err != nil {
+			if _, err := parseManifest(data, b.manifestRows(), &b.signatures); err != nil {
 				return none, err
 			}
 
 		case isSignatureFile(f.Name):
-			data, err := b.readEntry(f)
+			data, err := b.readXML(f)
 			if err != nil {
 				return none, err
 			}
