@@ -1,10 +1,6 @@
 package asice
 
-import (
-	"archive/zip"
-	"bytes"
-	"fmt"
-)
+import "fmt"
 
 // SignatureInfo describes one ds:Signature found in a container, with the
 // signature file it lives in and the data objects it references.
@@ -24,16 +20,17 @@ type DataObject struct {
 // the signatures it holds, and its data objects. It does not validate the
 // container cryptographically.
 //
+// A container that holds two entries of one name is refused with an error
+// wrapping ErrInvalidContainer and ErrDuplicateEntry, an archive that can be read
+// in more than one way with one wrapping ErrInvalidContainer and
+// ErrAmbiguousArchive.
+//
 // The manifest and signature entries are decompressed under the Limits
-// (DefaultLimits unless overridden via opts); data-object bytes are not read —
-// only their headers are enumerated.
+// (DefaultLimits unless overridden via opts); data-object bytes are not kept —
+// they are unpacked, up to 1 GiB in all, only to see where each one ends.
 func Inspect(container []byte, opts ...Option) (Manifest, []SignatureInfo, []DataObject, error) {
-	zr, err := zip.NewReader(bytes.NewReader(container), int64(len(container)))
+	zr, b, err := openContainer(container, opts)
 	if err != nil {
-		return Manifest{}, nil, nil, fmt.Errorf("%w: %w", ErrInvalidContainer, err)
-	}
-	b := newBudget(effectiveLimits(opts))
-	if err := b.checkArchive(zr); err != nil {
 		return Manifest{}, nil, nil, err
 	}
 
@@ -50,7 +47,7 @@ func Inspect(container []byte, opts ...Option) (Manifest, []SignatureInfo, []Dat
 			if err != nil {
 				return Manifest{}, nil, nil, err
 			}
-			if manifest, err = parseManifest(data); err != nil {
+			if manifest, err = parseManifest(data, b.manifestRows()); err != nil {
 				return Manifest{}, nil, nil, err
 			}
 
@@ -59,7 +56,7 @@ func Inspect(container []byte, opts ...Option) (Manifest, []SignatureInfo, []Dat
 			if err != nil {
 				return Manifest{}, nil, nil, err
 			}
-			parsed, err := parseSignatures(data)
+			parsed, _, err := readSignatures(f.Name, data, &b.signatures)
 			if err != nil {
 				return Manifest{}, nil, nil, fmt.Errorf("%s: %w", f.Name, err)
 			}

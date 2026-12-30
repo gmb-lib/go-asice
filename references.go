@@ -21,32 +21,78 @@ type Reference struct {
 	DigestValue string // ds:DigestValue, base64 as recorded in the signature
 }
 
-// parsedSignature is a top-level ds:Signature found in a signature file. raw is
-// the verbatim, namespace-complete <ds:Signature>...</ds:Signature> byte span,
-// ready to embed unchanged inside a XAdESSignatures wrapper — preserving the
-// signed bytes exactly. refs are the data-object references it covers.
+// parsedSignature is a top-level ds:Signature found in a signature file. refs
+// are the data-object references it covers, and transformed says for each of
+// them whether it carries ds:Transforms. raw is set only when the signature is
+// read to be merged: the verbatim, namespace-complete
+// <ds:Signature>...</ds:Signature>, ready to embed unchanged inside a
+// XAdESSignatures wrapper — preserving the signed bytes exactly.
 type parsedSignature struct {
-	raw  []byte
-	refs []Reference
+	raw         []byte
+	refs        []Reference
+	transformed []bool
 }
 
-// nsFrame records the namespace declarations on one element while we walk the
-// document, so a signature lifted out of it keeps its in-scope namespaces.
-type nsFrame struct {
-	decls map[string]string // prefix -> URI ("" == default namespace)
-	isSig bool              // this element is a top-level ds:Signature
+// maxDepth bounds how deep the elements of a signature file may nest; signatures
+// as they are written stay far below it.
+const maxDepth = 256
+
+// errNoSignatureElement is the fault of XML that holds no ds:Signature.
+var errNoSignatureElement = fmt.Errorf("%w: no ds:Signature element found", ErrMalformedXAdES)
+
+// mergeRoom is what the Limits leave for the signature files a merge writes.
+type mergeRoom struct {
+	limits Limits
+	bytes  int64
+	files  int
 }
 
-// parseSignatures reads a XAdES signature file and returns every top-level
-// ds:Signature it contains, captured verbatim. A "top-level" signature is one
-// not nested inside another ds:Signature (which would be a countersignature —
-// out of scope). The input may be a bare ds:Signature, a XAdESSignatures
-// wrapper, or any tree that contains them.
-//
-// It uses a streaming decoder only to locate signature byte-spans and track
-// namespace scope; the signature bytes themselves are never re-serialised, so
-// the canonicalised SignedInfo the signature covers is preserved exactly.
+// newMergeRoom is the room beside the entries a container already has.
+func newMergeRoom(limits Limits, entries int) *mergeRoom {
+	return &mergeRoom{limits: limits, bytes: limits.MaxTotalBytes, files: limits.MaxEntries - entries}
+}
+
+// file takes the place of one more signature file.
+func (r *mergeRoom) file() error {
+	if r.limits.MaxEntries <= 0 {
+		return nil
+	}
+	if r.files <= 0 {
+		return fmt.Errorf("%w: more signatures than %d entries leave room for", ErrTooManyEntries, r.limits.MaxEntries)
+	}
+	r.files--
+
+	return nil
+}
+
+// fits reports whether a signature file of n bytes is within the limits.
+func (r *mergeRoom) fits(n int64) error {
+	if r.limits.MaxEntryBytes > 0 && n > r.limits.MaxEntryBytes || r.limits.MaxTotalBytes > 0 && n > r.bytes {
+		return fmt.Errorf("%w: a merged signature", ErrTooLarge)
+	}
+
+	return nil
+}
+
+// parseSignatures reads a XAdES signature file and returns the references of
+// every top-level ds:Signature in it. A "top-level" signature is one not nested
+// inside another ds:Signature (which would be a countersignature — out of
+// scope). The input may be a bare ds:Signature, a XAdESSignatures wrapper, or any
+// tree that contains them.
 func parseSignatures(data []byte) ([]parsedSignature, error) {
+	return scanSignatures(data, nil, &signatureCount{limit: DefaultLimits.MaxSignatures})
+}
+
+// scanSignatures is parseSignatures; with room given, every signature also gets
+// its own bytes, made complete with the namespaces it stood under.
+//
+// count is of the whole operation: every ds:Signature takes one of it, one
+// inside another too.
+//
+// It uses a streaming decoder, so the signature bytes themselves are never
+// re-serialised and the canonicalised SignedInfo the signature covers is
+// preserved exactly.
+func scanSignatures(data []byte, room *mergeRoom, count *signatureCount) ([]parsedSignature, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	// Tolerate declared non-UTF-8 charsets by passing bytes through unchanged;
 	// XAdES is UTF-8 in practice and the data we read (URIs, base64 digests) is
@@ -55,11 +101,12 @@ func parseSignatures(data []byte) ([]parsedSignature, error) {
 
 	var (
 		out         []parsedSignature
-		stack       []nsFrame
+		scope       = namespaceScope{}
+		depth       int
 		startOfNext int64
 
-		capturing bool
-		sigDepth  = -1
+		reader    *signatureReader // of the signature the walk is inside of
+		sigDepth  int
 		sigStart  int64
 		inherited map[string]string
 		sigOwn    map[string]string
@@ -79,42 +126,140 @@ func parseSignatures(data []byte) ([]parsedSignature, error) {
 
 		switch t := tok.(type) {
 		case xml.StartElement:
-			decls := collectDecls(t)
-			isSig := t.Name.Local == "Signature" && t.Name.Space == nsDSig
-			if isSig && !capturing {
-				capturing = true
-				sigDepth = len(stack)
-				sigStart = tokStart
-				sigOwn = decls
-				inherited = flattenScope(stack)
+			if depth == maxDepth {
+				return nil, malformed("elements nested too deep")
 			}
-			stack = append(stack, nsFrame{decls: decls, isSig: isSig})
+			var decls map[string]string
+			if room != nil {
+				decls = collectDecls(t)
+			}
+			isSignature := t.Name.Local == "Signature" && t.Name.Space == nsDSig
+			if isSignature {
+				if err := count.take(); err != nil {
+					return nil, err
+				}
+			}
+			if reader == nil && isSignature {
+				reader, sigDepth, sigStart = &signatureReader{}, depth, tokStart
+				if room != nil {
+					// Before the scope is copied: this bounds how often it is.
+					if err := room.file(); err != nil {
+						return nil, err
+					}
+					sigOwn, inherited = decls, scope.current()
+				}
+			}
+			if reader != nil {
+				if err := reader.start(t); err != nil {
+					return nil, err
+				}
+			}
+			if room != nil {
+				scope.push(decls)
+			}
+			depth++
+
+		case xml.CharData:
+			if reader != nil {
+				reader.text(t)
+			}
 
 		case xml.EndElement:
-			top := len(stack) - 1
-			popped := stack[top]
-			stack = stack[:top]
-			if capturing && top == sigDepth && popped.isSig {
+			depth--
+			if room != nil {
+				scope.pop()
+			}
+			if reader == nil {
+				continue
+			}
+			if err := reader.end(); err != nil {
+				return nil, err
+			}
+			if depth != sigDepth {
+				continue
+			}
+			sig := parsedSignature{refs: reader.refs, transformed: reader.transformed}
+			if room != nil {
 				raw := data[sigStart:tokEnd]
 				if k := bytes.IndexByte(raw, '<'); k > 0 {
 					raw = raw[k:] // drop any whitespace before the start tag
 				}
-				raw = injectNamespaces(raw, inherited, sigOwn)
-				refs, err := extractReferences(raw)
-				if err != nil {
+				if sig.raw, err = room.complete(raw, inherited, sigOwn); err != nil {
 					return nil, err
 				}
-				out = append(out, parsedSignature{raw: raw, refs: refs})
-				capturing = false
-				sigDepth = -1
 			}
+			out = append(out, sig)
+			reader = nil
 		}
 	}
 
 	if len(out) == 0 {
-		return nil, fmt.Errorf("%w: no ds:Signature element found", ErrMalformedXAdES)
+		return nil, errNoSignatureElement
 	}
+
 	return out, nil
+}
+
+// complete makes a signature's bytes namespace-complete, within the room left.
+func (r *mergeRoom) complete(raw []byte, inherited, own map[string]string) ([]byte, error) {
+	// What it will at least come to, before anything is built.
+	least := int64(len(raw))
+	for p, u := range inherited {
+		if _, redeclared := own[p]; !redeclared {
+			least += int64(len(p) + len(u))
+		}
+	}
+	if err := r.fits(least); err != nil {
+		return nil, err
+	}
+
+	out := injectNamespaces(raw, inherited, own)
+	if err := r.fits(int64(len(out))); err != nil {
+		return nil, err
+	}
+	r.bytes -= int64(len(out))
+
+	return out, nil
+}
+
+// namespaceScope holds the namespace declarations in force while a document is
+// walked: for each prefix ("" is the default namespace) what the elements the
+// walk is inside of declared, the nearest last.
+type namespaceScope struct {
+	values map[string][]string
+	open   []map[string]string // the declarations of each open element
+}
+
+func (s *namespaceScope) push(decls map[string]string) {
+	s.open = append(s.open, decls)
+	for p, u := range decls {
+		if s.values == nil {
+			s.values = make(map[string][]string)
+		}
+		s.values[p] = append(s.values[p], u)
+	}
+}
+
+func (s *namespaceScope) pop() {
+	top := len(s.open) - 1
+	for p := range s.open[top] {
+		if n := len(s.values[p]); n > 1 {
+			s.values[p] = s.values[p][:n-1]
+		} else {
+			delete(s.values, p)
+		}
+	}
+	s.open = s.open[:top]
+}
+
+// current is the prefix->URI map in force, nearer declarations overriding.
+func (s *namespaceScope) current() map[string]string {
+	out := make(map[string]string, len(s.values))
+	for p, u := range s.values {
+		out[p] = u[len(u)-1]
+	}
+
+	return out
 }
 
 // collectDecls returns the namespace declarations (xmlns / xmlns:*) on a start
@@ -137,18 +282,6 @@ func collectDecls(t xml.StartElement) map[string]string {
 		m[prefix] = a.Value
 	}
 	return m
-}
-
-// flattenScope merges the namespace declarations of an ancestor chain (root ->
-// parent) into a single prefix->URI map, with nearer declarations overriding.
-func flattenScope(stack []nsFrame) map[string]string {
-	scope := make(map[string]string)
-	for _, f := range stack {
-		for p, u := range f.decls {
-			scope[p] = u
-		}
-	}
-	return scope
 }
 
 // injectNamespaces adds the namespace declarations a signature relied on in its
@@ -204,44 +337,169 @@ func injectNamespaces(raw []byte, inherited, own map[string]string) []byte {
 	return raw
 }
 
-// xmlReference / xmlSignature mirror just enough of a ds:Signature to read its
-// SignedInfo references. Tags omit namespaces so matching is by local name,
-// regardless of the prefix (ds, dsig, default) the signer used.
-type xmlReference struct {
-	URI          string `xml:"URI,attr"`
-	Type         string `xml:"Type,attr"`
-	DigestMethod struct {
-		Algorithm string `xml:"Algorithm,attr"`
-	} `xml:"DigestMethod"`
-	DigestValue string `xml:"DigestValue"`
+// What an element of a signature is by its place, which decides how its
+// children are read.
+type sigPlace int
+
+const (
+	elsewhere      sigPlace = iota // nothing in it is read, a signature excepted
+	inSignature                    // a ds:Signature
+	inSignedInfo                   // the ds:SignedInfo of a signature
+	inReference                    // a ds:Reference of it
+	inDigestMethod                 // the ds:DigestMethod of a reference
+	inDigestValue                  // the ds:DigestValue of a reference
+	inTransforms                   // the ds:Transforms of a reference
+)
+
+// openElement is one element the walk is inside of.
+type openElement struct {
+	place sigPlace
+	infos int // of a signature: its SignedInfo elements
+	files int // of a signature: its references to files
 }
 
-type xmlSignature struct {
-	XMLName    xml.Name
-	References []xmlReference `xml:"SignedInfo>Reference"`
+// openRefElement is the reference the walk is inside of.
+type openRefElement struct {
+	uri, algorithm             string
+	value                      strings.Builder
+	methods, values, transform int
 }
 
-// extractReferences returns the external data-object references of a single
-// ds:Signature (those in SignedInfo whose URI is not a same-document fragment).
-func extractReferences(rawSig []byte) ([]Reference, error) {
-	var sig xmlSignature
-	if err := xml.Unmarshal(rawSig, &sig); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrMalformedXAdES, err)
-	}
-	var refs []Reference
-	for _, r := range sig.References {
-		// Same-document references (SignedProperties, KeyInfo, ...) start with
-		// "#" or are empty; they are not data objects.
-		if r.URI == "" || strings.HasPrefix(r.URI, "#") {
+func malformed(why string) error {
+	return fmt.Errorf("%w: %s", ErrMalformedXAdES, why)
+}
+
+// plainAttr returns the value of the attribute that has this name and no
+// namespace, empty when there is none. A name written twice has no one value.
+func plainAttr(e xml.StartElement, local string) (string, error) {
+	var value string
+	found := false
+	for _, a := range e.Attr {
+		if a.Name.Space != "" || a.Name.Local != local {
 			continue
 		}
-		refs = append(refs, Reference{
-			URI:         decodeURI(r.URI),
-			Algorithm:   r.DigestMethod.Algorithm,
-			DigestValue: strings.TrimSpace(r.DigestValue),
-		})
+		if found {
+			return "", malformed("an attribute stands twice")
+		}
+		value, found = a.Value, true
 	}
-	return refs, nil
+
+	return value, nil
+}
+
+// signatureReader reads the external data-object references of a single
+// ds:Signature (those in its SignedInfo whose URI is not a same-document
+// fragment) from the tokens of the signature.
+//
+// Only what a signature verifier takes for signed is read: the references of the
+// one ds:SignedInfo that is a direct child, in the XML-DSIG namespace all the
+// way. What it would read in another way, or not at all, is refused with
+// ErrMalformedXAdES or left out. A signature inside this one, such as a
+// countersignature, is held to the same and may name no file: one that did would
+// be a signature of its own to some readers and none to others.
+type signatureReader struct {
+	open        []openElement
+	ref         openRefElement
+	refs        []Reference
+	transformed []bool // for each of refs, whether it carries ds:Transforms
+}
+
+// start takes the start of the signature itself or of an element inside it.
+func (r *signatureReader) start(t xml.StartElement) (err error) {
+	name := ""
+	if t.Name.Space == nsDSig {
+		name = t.Name.Local
+	}
+	parent := elsewhere
+	if len(r.open) > 0 {
+		parent = r.open[len(r.open)-1].place
+	}
+
+	place := elsewhere
+	switch {
+	case parent == inSignedInfo:
+		switch name {
+		case "CanonicalizationMethod", "SignatureMethod":
+		case "Reference":
+			place, r.ref = inReference, openRefElement{}
+			if r.ref.uri, err = plainAttr(t, "URI"); err != nil {
+				return err
+			}
+		default:
+			return malformed("SignedInfo holds an element that is not part of it")
+		}
+	case parent == inReference:
+		switch name {
+		case "DigestMethod":
+			place = inDigestMethod
+			r.ref.methods++
+			if r.ref.algorithm, err = plainAttr(t, "Algorithm"); err != nil {
+				return err
+			}
+		case "DigestValue":
+			place = inDigestValue
+			r.ref.values++
+		case "Transforms":
+			place = inTransforms
+			r.ref.transform++
+		default:
+			return malformed("a Reference holds an element that is not part of it")
+		}
+	case parent == inDigestValue:
+		return malformed("a DigestValue holds an element")
+	case name == "Signature":
+		place = inSignature
+	case name == "SignedInfo" && parent == inSignature:
+		place = inSignedInfo
+		r.open[len(r.open)-1].infos++
+	}
+	r.open = append(r.open, openElement{place: place})
+
+	return nil
+}
+
+// text takes character data.
+func (r *signatureReader) text(t xml.CharData) {
+	if len(r.open) > 0 && r.open[len(r.open)-1].place == inDigestValue {
+		r.ref.value.Write(t)
+	}
+}
+
+// end takes the end of the element started last.
+func (r *signatureReader) end() error {
+	closed := r.open[len(r.open)-1]
+	r.open = r.open[:len(r.open)-1]
+
+	switch closed.place {
+	case inSignature:
+		if closed.infos != 1 {
+			return malformed("a signature has not exactly one SignedInfo")
+		}
+		if len(r.open) > 0 && closed.files > 0 {
+			return malformed("a signature inside another names a file")
+		}
+	case inReference:
+		if r.ref.methods != 1 || r.ref.values != 1 || r.ref.transform > 1 {
+			return malformed("a Reference is not in its form")
+		}
+		// Same-document references (SignedProperties, KeyInfo, ...) start with
+		// "#" or are empty; they are not data objects.
+		if r.ref.uri == "" || strings.HasPrefix(r.ref.uri, "#") {
+			break
+		}
+		// The reference stands in a SignedInfo, that in its signature.
+		r.open[len(r.open)-2].files++
+		if len(r.open) == 2 {
+			r.refs = append(r.refs, Reference{
+				URI:         decodeURI(r.ref.uri),
+				Algorithm:   r.ref.algorithm,
+				DigestValue: strings.TrimSpace(r.ref.value.String()),
+			})
+			r.transformed = append(r.transformed, r.ref.transform == 1)
+		}
+	}
+
+	return nil
 }
 
 // decodeURI turns a ds:Reference URI into a container-relative filename:
@@ -260,7 +518,8 @@ func decodeURI(uri string) string {
 //
 // On mismatch it returns an error wrapping one of ErrFileCountMismatch,
 // ErrFilenameMismatch, or ErrDigestMismatch (or ErrMalformedXAdES /
-// ErrUnsupportedDigest while parsing).
+// ErrUnsupportedDigest while parsing). Two documents of one name ("a.pdf" and
+// "./a.pdf" are one) return an error wrapping ErrBadDocumentName.
 func CheckReferences(docs, signatures []File) error {
 	if len(docs) == 0 {
 		return ErrNoDocuments
@@ -270,17 +529,24 @@ func CheckReferences(docs, signatures []File) error {
 	}
 
 	byName := make(map[string]File, len(docs))
+	seen := make(map[string]bool, len(docs))
 	for _, d := range docs {
+		if seen[entryName(d.Name)] {
+			return fmt.Errorf("%w: duplicate %q", ErrBadDocumentName, d.Name)
+		}
+		seen[entryName(d.Name)] = true
 		byName[d.Name] = d
 	}
 
+	digests := fileDigests{}
+	count := signatureCount{limit: DefaultLimits.MaxSignatures}
 	for _, sf := range signatures {
-		parsed, err := parseSignatures(sf.Data)
+		parsed, err := scanSignatures(sf.Data, nil, &count)
 		if err != nil {
 			return fmt.Errorf("signature %q: %w", sf.Name, err)
 		}
 		for _, ps := range parsed {
-			if err := checkSignatureRefs(sf.Name, ps.refs, byName); err != nil {
+			if err := checkSignatureRefs(sf.Name, ps.refs, byName, digests); err != nil {
 				return err
 			}
 		}
@@ -290,7 +556,7 @@ func CheckReferences(docs, signatures []File) error {
 
 // checkSignatureRefs compares one signature's data-object references against the
 // provided documents.
-func checkSignatureRefs(sigName string, refs []Reference, byName map[string]File) error {
+func checkSignatureRefs(sigName string, refs []Reference, byName map[string]File, digests fileDigests) error {
 	// Count: distinct referenced names vs distinct provided names.
 	refNames := distinctNames(refs)
 	if len(refNames) != len(byName) {
@@ -315,7 +581,7 @@ func checkSignatureRefs(sigName string, refs []Reference, byName map[string]File
 	// Digests: each reference's recorded digest must match the document bytes.
 	for _, ref := range refs {
 		doc := byName[ref.URI]
-		got, err := digestBase64(ref.Algorithm, doc.Data)
+		got, err := digests.of(ref.Algorithm, doc)
 		if err != nil {
 			return fmt.Errorf("signature %q, reference %q: %w", sigName, ref.URI, err)
 		}
@@ -325,6 +591,26 @@ func checkSignatureRefs(sigName string, refs []Reference, byName map[string]File
 		}
 	}
 	return nil
+}
+
+// hashFile is digestBase64; a test counts the calls.
+var hashFile = digestBase64
+
+// fileDigests keeps the digests taken of files, by algorithm and name, so that
+// many references to one file hash it once.
+type fileDigests map[[2]string]string
+
+func (d fileDigests) of(algorithm string, f File) (string, error) {
+	key := [2]string{algorithm, f.Name}
+	if got, ok := d[key]; ok {
+		return got, nil
+	}
+	got, err := hashFile(algorithm, f.Data)
+	if err == nil {
+		d[key] = got
+	}
+
+	return got, err
 }
 
 // distinctNames returns the set of referenced data-object names.

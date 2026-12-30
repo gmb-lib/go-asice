@@ -13,7 +13,12 @@ import (
 // documents and one or more XAdES signature files, returning the raw .asice
 // bytes.
 //
-// Unless opts.SkipReferenceCheck is set, it first verifies (via CheckReferences)
+// Document names must be bare container-root paths: non-empty, safe (no
+// absolute paths or ".." segments), not "mimetype" or under "META-INF/", and no
+// two the same ("a.pdf" and "./a.pdf" are one name) — violations return an error
+// wrapping ErrBadDocumentName, also when opts.SkipReferenceCheck is set.
+//
+// Unless opts.SkipReferenceCheck is set, it then verifies (via CheckReferences)
 // that the signatures reference exactly the supplied documents. The ZIP is laid
 // out per ETSI EN 319 162-1: an uncompressed "mimetype" entry first, the
 // documents in the container root, then META-INF/manifest.xml and one
@@ -28,12 +33,16 @@ func BuildContainer(docs, signatures []File, opts *BuildOptions) ([]byte, error)
 	if len(signatures) == 0 {
 		return nil, ErrNoSignatures
 	}
+	if err := checkDocumentNames(docs); err != nil {
+		return nil, err
+	}
 	if !opts.SkipReferenceCheck {
 		if err := CheckReferences(docs, signatures); err != nil {
 			return nil, err
 		}
 	}
-	sigs, err := collectSignatures(signatures)
+	// Beside the documents: the mimetype and the manifest.
+	sigs, err := collectSignatures(signatures, newMergeRoom(DefaultLimits, len(docs)+2))
 	if err != nil {
 		return nil, err
 	}
@@ -92,15 +101,8 @@ func BuildUnsigned(docs []File) ([]byte, error) {
 	if len(docs) == 0 {
 		return nil, ErrNoDocuments
 	}
-	seen := make(map[string]bool, len(docs))
-	for _, d := range docs {
-		if !safePath(d.Name) || !isDataObject(d.Name) {
-			return nil, fmt.Errorf("%w: %q", ErrBadDocumentName, d.Name)
-		}
-		if seen[d.Name] {
-			return nil, fmt.Errorf("%w: duplicate %q", ErrBadDocumentName, d.Name)
-		}
-		seen[d.Name] = true
+	if err := checkDocumentNames(docs); err != nil {
+		return nil, err
 	}
 
 	manifest, err := buildManifest(docs).render()
@@ -140,12 +142,8 @@ func BuildUnsigned(docs []File) ([]byte, error) {
 // The container is read under the decompression Limits (DefaultLimits unless
 // overridden via opts).
 func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error) {
-	zr, err := zip.NewReader(bytes.NewReader(container), int64(len(container)))
+	zr, b, err := openContainer(container, opts)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidContainer, err)
-	}
-	b := newBudget(effectiveLimits(opts))
-	if err := b.checkArchive(zr); err != nil {
 		return nil, err
 	}
 
@@ -155,12 +153,13 @@ func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error
 	}
 
 	// The new signature must target exactly the container's data objects.
-	parsed, err := parseSignatures(newSignature)
+	parsed, err := scanSignatures(newSignature, newMergeRoom(b.limits, len(zr.File)), &b.signatures)
 	if err != nil {
 		return nil, err
 	}
+	digests := fileDigests{}
 	for _, ps := range parsed {
-		if err := verifySignatureTargets(ps.refs, objects); err != nil {
+		if err := verifySignatureTargets(ps.refs, objects, digests); err != nil {
 			return nil, err
 		}
 	}
@@ -201,18 +200,15 @@ func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error
 // inner files, not the container blob as a whole. It performs no signature
 // verification.
 //
-// It returns ErrInvalidContainer if the bytes are not a readable container, or
+// It returns ErrInvalidContainer if the bytes are not a readable container (the
+// error also wraps ErrDuplicateEntry when two entries have one name), or
 // ErrNoDocuments if the container holds no data objects (e.g. a fileless one).
 //
 // The container is read under the decompression Limits (DefaultLimits unless
 // overridden via opts).
 func DataObjects(container []byte, opts ...Option) ([]File, error) {
-	zr, err := zip.NewReader(bytes.NewReader(container), int64(len(container)))
+	zr, b, err := openContainer(container, opts)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrInvalidContainer, err)
-	}
-	b := newBudget(effectiveLimits(opts))
-	if err := b.checkArchive(zr); err != nil {
 		return nil, err
 	}
 	objects, _, err := readEntries(zr, b)
@@ -228,7 +224,7 @@ func DataObjects(container []byte, opts ...Option) ([]File, error) {
 // verifySignatureTargets checks that a new signature's references match the
 // container's data objects exactly, returning errors wrapping
 // ErrSignatureTargetMismatch.
-func verifySignatureTargets(refs []Reference, objects []File) error {
+func verifySignatureTargets(refs []Reference, objects []File, digests fileDigests) error {
 	byName := make(map[string]File, len(objects))
 	for _, o := range objects {
 		byName[o.Name] = o
@@ -246,7 +242,7 @@ func verifySignatureTargets(refs []Reference, objects []File) error {
 	}
 	for _, ref := range refs {
 		obj := byName[ref.URI]
-		got, err := digestBase64(ref.Algorithm, obj.Data)
+		got, err := digests.of(ref.Algorithm, obj)
 		if err != nil {
 			return err
 		}

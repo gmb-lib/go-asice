@@ -34,7 +34,8 @@ func IsZip(data []byte) bool {
 // tell the two apart can combine Sniff with IsZip.
 //
 // Sniff is shape-only: it does not confirm the presence of signatures (use
-// Inspect) and performs no cryptographic verification.
+// Inspect) and performs no cryptographic verification. Entry names are not
+// compared here: Inspect refuses two entries of one name.
 func Sniff(data []byte, opts ...Option) error {
 	if !IsZip(data) {
 		return fmt.Errorf("%w: no ZIP magic at offset 0", ErrInvalidContainer)

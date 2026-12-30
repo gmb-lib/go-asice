@@ -95,6 +95,13 @@ var (
 	// supplied.
 	ErrNoDocuments = errors.New("asice: no documents supplied")
 	// ErrBadDocumentName: a supplied document name is empty, unsafe as a ZIP
-	// path, reserved (mimetype or META-INF/*), or duplicated in the set.
+	// path, reserved (mimetype or META-INF/*), a folder's, or the same name as
+	// another in the set ("a.pdf" and "./a.pdf" are one name).
 	ErrBadDocumentName = errors.New("asice: bad document name")
+	// ErrDuplicateEntry: a container holds two entries of the same name. It
+	// comes wrapped together with ErrInvalidContainer.
+	ErrDuplicateEntry = errors.New("asice: a container holds two entries of the same name")
+	// ErrAmbiguousArchive: two readers could find different files in the archive.
+	// It comes wrapped together with ErrInvalidContainer.
+	ErrAmbiguousArchive = errors.New("asice: the archive can be read in more than one way")
 )

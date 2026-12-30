@@ -57,31 +57,54 @@ func (m Manifest) render() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// xmlManifest mirrors META-INF/manifest.xml for reading. Tags omit namespaces
-// so attributes match by local name regardless of the (conventional) manifest:
+// xmlFileEntry is one row of META-INF/manifest.xml. Tags omit namespaces so
+// attributes match by local name regardless of the (conventional) manifest:
 // prefix.
-type xmlManifest struct {
-	XMLName xml.Name
-	Entries []struct {
-		MediaType string `xml:"media-type,attr"`
-		FullPath  string `xml:"full-path,attr"`
-	} `xml:"file-entry"`
+type xmlFileEntry struct {
+	MediaType string `xml:"media-type,attr"`
+	FullPath  string `xml:"full-path,attr"`
 }
 
-// parseManifest reads a META-INF/manifest.xml.
-func parseManifest(data []byte) (Manifest, error) {
-	var xm xmlManifest
-	if err := xml.Unmarshal(data, &xm); err != nil {
+// parseManifest reads a META-INF/manifest.xml: the file-entry children of its
+// root element. It stops at the first row past most (zero: no bound) with
+// ErrTooManyEntries.
+func parseManifest(data []byte, most int) (Manifest, error) {
+	invalid := func(err error) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("%w: manifest.xml: %w", ErrInvalidContainer, err)
 	}
+
+	dec := xml.NewDecoder(bytes.NewReader(data))
 	var m Manifest
-	for _, fe := range xm.Entries {
-		m.Entries = append(m.Entries, ManifestEntry{
-			FullPath:  fe.FullPath,
-			MediaType: fe.MediaType,
-		})
+	root := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return invalid(err)
+		}
+		switch t := tok.(type) {
+		case xml.EndElement:
+			// The rows are read or skipped whole, so this ends the root.
+			return m, nil
+
+		case xml.StartElement:
+			switch {
+			case !root:
+				root = true
+			case t.Name.Local != "file-entry":
+				if err := dec.Skip(); err != nil {
+					return invalid(err)
+				}
+			case most > 0 && len(m.Entries) == most:
+				return Manifest{}, fmt.Errorf("%w: manifest.xml lists more than %d files", ErrTooManyEntries, most-1)
+			default:
+				var row xmlFileEntry
+				if err := dec.DecodeElement(&row, &t); err != nil {
+					return invalid(err)
+				}
+				m.Entries = append(m.Entries, ManifestEntry{FullPath: row.FullPath, MediaType: row.MediaType})
+			}
+		}
 	}
-	return m, nil
 }
 
 // extraMediaTypes covers types commonly seen in signed documents that the Go
