@@ -955,7 +955,7 @@ func TestSignatureFilesOfOtherPrograms(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"META-INF/manifest.xml", "META-INF/signature.p7s", "META-INF/old/signatures0.xml", "signatures0.xml"} {
+	for _, name := range []string{"META-INF/manifest.xml", "META-INF/signature.p7s", "signatures0.xml"} {
 		if isSignatureFile(name) {
 			t.Errorf("%s is taken for a signature file", name)
 		}

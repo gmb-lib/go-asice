@@ -3,11 +3,12 @@ package asice
 import (
 	"archive/zip"
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 )
 
-// ExtractSignatures returns the signature files (META-INF/*signatures*.xml) of a container,
+// ExtractSignatures returns the signature files (XAdES, see IsSignatureFile) of a container,
 // including a fileless one. The returned File.Data is suitable to pass to
 // AddSignature.
 //
@@ -27,6 +28,16 @@ func ExtractSignatures(container []byte, opts ...Option) ([]File, error) {
 		data, err := b.readEntry(f)
 		if err != nil {
 			return nil, err
+		}
+		// Under another name than the usual ones, it is looked into.
+		if !usualSignatureRE.MatchString(f.Name) {
+			_, isSignature, err := readSignatures(f.Name, data, &b.signatures)
+			if errors.Is(err, ErrTooManySignatures) {
+				return nil, err
+			}
+			if !isSignature {
+				continue
+			}
 		}
 		sigs = append(sigs, File{Name: f.Name, Data: data})
 	}
@@ -94,15 +105,15 @@ func AddDocuments(container []byte, docs []File, opts ...Option) ([]byte, error)
 		if !isSignatureFile(f.Name) {
 			continue
 		}
-		hasSignatures = true
 		data, err := b.readEntry(f)
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := parseSignatures(data)
+		parsed, isSignature, err := readSignatures(f.Name, data, &b.signatures)
 		if err != nil {
 			return nil, err
 		}
+		hasSignatures = hasSignatures || isSignature
 		for _, ps := range parsed {
 			for _, ref := range ps.refs {
 				refsByName[ref.URI] = append(refsByName[ref.URI], ref)
@@ -112,6 +123,8 @@ func AddDocuments(container []byte, docs []File, opts ...Option) ([]byte, error)
 	if !hasSignatures {
 		return nil, ErrNoSignatures
 	}
+
+	digests := fileDigests{}
 
 	// Names of data objects already present in the container.
 	presentObjects := make(map[string]bool)
@@ -131,7 +144,7 @@ func AddDocuments(container []byte, docs []File, opts ...Option) ([]byte, error)
 		if err != nil {
 			return nil, err
 		}
-		if err := checkDigests(File{Name: f.Name, Data: data}, refs); err != nil {
+		if err := checkDigests(File{Name: f.Name, Data: data}, refs, digests); err != nil {
 			return nil, err
 		}
 	}
@@ -148,7 +161,7 @@ func AddDocuments(container []byte, docs []File, opts ...Option) ([]byte, error)
 			return nil, fmt.Errorf("%w: %q is already present in the container",
 				ErrFilenameMismatch, doc.Name)
 		}
-		if err := checkDigests(doc, refs); err != nil {
+		if err := checkDigests(doc, refs, digests); err != nil {
 			return nil, err
 		}
 	}
@@ -177,7 +190,7 @@ func AddDocuments(container []byte, docs []File, opts ...Option) ([]byte, error)
 		if err != nil {
 			return nil, err
 		}
-		existingManifest, err = parseManifest(data)
+		existingManifest, err = parseManifest(data, b.manifestRows())
 		if err != nil {
 			return nil, err
 		}
@@ -247,9 +260,9 @@ func AddDocuments(container []byte, docs []File, opts ...Option) ([]byte, error)
 }
 
 // checkDigests compares a document with every reference the signatures hold to it.
-func checkDigests(doc File, refs []Reference) error {
+func checkDigests(doc File, refs []Reference, digests fileDigests) error {
 	for _, ref := range refs {
-		got, err := digestBase64(ref.Algorithm, doc.Data)
+		got, err := digests.of(ref.Algorithm, doc)
 		if err != nil {
 			return fmt.Errorf("document %q: %w", doc.Name, err)
 		}

@@ -18,6 +18,9 @@ var (
 	// ErrTooManyEntries: the archive holds more entries than the configured
 	// limit allows.
 	ErrTooManyEntries = errors.New("asice: too many archive entries")
+	// ErrTooManySignatures: the signature files hold more ds:Signature elements
+	// than the configured limit allows.
+	ErrTooManySignatures = errors.New("asice: too many signatures")
 )
 
 // Limits bounds the decompression work done while reading a container, so a
@@ -29,8 +32,12 @@ type Limits struct {
 	// MaxTotalBytes caps the decompressed size summed across all entries read
 	// in one operation.
 	MaxTotalBytes int64
-	// MaxEntries caps the number of entries the archive may hold.
+	// MaxEntries caps the number of entries the archive may hold, and with that
+	// the rows of its manifest: one for each, and one for the container itself.
 	MaxEntries int
+	// MaxSignatures caps the ds:Signature elements read in one operation, over
+	// all its signature files.
+	MaxSignatures int
 }
 
 // DefaultLimits is applied when no Option overrides it: generous for real
@@ -39,6 +46,7 @@ var DefaultLimits = Limits{
 	MaxEntryBytes: 64 << 20,  // 64 MiB
 	MaxTotalBytes: 128 << 20, // 128 MiB
 	MaxEntries:    512,
+	MaxSignatures: 1000,
 }
 
 // Option tunes how a container is read. The container-reading entry points
@@ -59,6 +67,9 @@ func WithLimits(l Limits) Option {
 		if l.MaxEntries > 0 {
 			eff.MaxEntries = l.MaxEntries
 		}
+		if l.MaxSignatures > 0 {
+			eff.MaxSignatures = l.MaxSignatures
+		}
 	}
 }
 
@@ -71,15 +82,39 @@ func effectiveLimits(opts []Option) Limits {
 	return eff
 }
 
-// budget tracks the remaining decompressed-byte allowance across the entries
-// read in one operation.
+// signatureCount counts the ds:Signature elements read in one operation.
+type signatureCount struct{ limit, n int }
+
+// take counts one more, before anything of it is kept.
+func (c *signatureCount) take() error {
+	c.n++
+	if c.limit > 0 && c.n > c.limit {
+		return fmt.Errorf("%w: more than %d", ErrTooManySignatures, c.limit)
+	}
+
+	return nil
+}
+
+// budget tracks what is left of the limits across the entries read in one
+// operation.
 type budget struct {
-	limits    Limits
-	remaining int64
+	limits     Limits
+	remaining  int64
+	signatures signatureCount
 }
 
 func newBudget(lim Limits) *budget {
-	return &budget{limits: lim, remaining: lim.MaxTotalBytes}
+	return &budget{limits: lim, remaining: lim.MaxTotalBytes, signatures: signatureCount{limit: lim.MaxSignatures}}
+}
+
+// manifestRows is how many rows a manifest may have: one for every entry the
+// archive may hold and one for the container itself. Zero is no bound.
+func (b *budget) manifestRows() int {
+	if b.limits.MaxEntries <= 0 {
+		return 0
+	}
+
+	return b.limits.MaxEntries + 1
 }
 
 // checkArchive validates whole-archive properties (entry count) up front.

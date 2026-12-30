@@ -3,15 +3,16 @@ package asice
 import (
 	"bytes"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
-// signatureFileRE matches every name the ASiC-E form gives a XAdES signature
-// file, META-INF/*signatures*.xml. Signing programs number them in ways of their
-// own, such as edoc-signatures-S1.xml.
-var signatureFileRE = regexp.MustCompile(`^META-INF/[^/]*signatures[^/]*\.xml$`)
+// usualSignatureRE matches the names signature files are given as a rule,
+// META-INF/*signatures*.xml: a file of such a name has to hold a signature.
+var usualSignatureRE = regexp.MustCompile(`^META-INF/[^/]*signatures[^/]*\.xml$`)
 
 // signatureIndexRE captures the numeric index of a signature file named as this
 // package names them. A bare "signatures.xml" (no digits) is treated as index 0.
@@ -23,9 +24,40 @@ func signatureFileName(index int) string {
 	return fmt.Sprintf("%ssignatures%d.xml", metaInfDir, index)
 }
 
-// isSignatureFile reports whether an in-container path is a signature file.
+// IsSignatureFile reports whether the European validator (DSS) takes an entry of
+// this name for a signature file, in the XAdES form (.xml), which this library
+// reads, or the CAdES form (.p7s), which it does not: under META-INF/, at any
+// depth, with "signature" in the name and without "Manifest".
+func IsSignatureFile(name string) bool {
+	return isSignatureFile(name) || isUnreadSignatureFile(name)
+}
+
+// isSignatureFile reports whether an entry is a signature file of the XAdES form.
 func isSignatureFile(name string) bool {
-	return signatureFileRE.MatchString(name)
+	return hasSignatureName(name, ".xml")
+}
+
+// isUnreadSignatureFile reports whether an entry is a signature file of a form
+// this library does not read.
+func isUnreadSignatureFile(name string) bool {
+	return hasSignatureName(name, ".p7s")
+}
+
+func hasSignatureName(name, extension string) bool {
+	return strings.HasPrefix(name, metaInfDir) && strings.HasSuffix(name, extension) &&
+		strings.Contains(name, "signature") && !strings.Contains(name, "Manifest")
+}
+
+// readSignatures reads an entry that isSignatureFile takes. isSignature is false
+// for XML without any ds:Signature under a name signature files are not usually
+// given: such an entry is something else and is left alone.
+func readSignatures(name string, data []byte, count *signatureCount) (parsed []parsedSignature, isSignature bool, err error) {
+	parsed, err = scanSignatures(data, nil, count)
+	if errors.Is(err, errNoSignatureElement) && !usualSignatureRE.MatchString(name) {
+		return nil, false, nil
+	}
+
+	return parsed, true, err
 }
 
 // nextSignatureIndex derives the next free signature-file index by scanning the
@@ -53,7 +85,7 @@ func nextSignatureIndex(names []string) int {
 // wrapSignature serialises a single ds:Signature as a standalone
 // META-INF/signatures*.xml: a XAdESSignatures root (ASiC namespace) wrapping the
 // signature's verbatim bytes. The signature bytes are embedded unchanged —
-// parseSignatures already made them namespace-complete — so the signed content
+// scanSignatures already made them namespace-complete — so the signed content
 // is preserved exactly.
 func wrapSignature(ps parsedSignature) ([]byte, error) {
 	var b bytes.Buffer
@@ -70,10 +102,11 @@ func wrapSignature(ps parsedSignature) ([]byte, error) {
 // one parsedSignature per top-level ds:Signature, in input order. A single file
 // holding multiple signatures yields multiple entries (each gets its own
 // signatures*.xml on assembly).
-func collectSignatures(signatures []File) ([]parsedSignature, error) {
+func collectSignatures(signatures []File, room *mergeRoom) ([]parsedSignature, error) {
 	var all []parsedSignature
+	count := signatureCount{limit: room.limits.MaxSignatures}
 	for _, sf := range signatures {
-		parsed, err := parseSignatures(sf.Data)
+		parsed, err := scanSignatures(sf.Data, room, &count)
 		if err != nil {
 			return nil, fmt.Errorf("signature %q: %w", sf.Name, err)
 		}

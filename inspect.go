@@ -47,7 +47,7 @@ func Inspect(container []byte, opts ...Option) (Manifest, []SignatureInfo, []Dat
 			if err != nil {
 				return Manifest{}, nil, nil, err
 			}
-			if manifest, err = parseManifest(data); err != nil {
+			if manifest, err = parseManifest(data, b.manifestRows()); err != nil {
 				return Manifest{}, nil, nil, err
 			}
 
@@ -56,7 +56,7 @@ func Inspect(container []byte, opts ...Option) (Manifest, []SignatureInfo, []Dat
 			if err != nil {
 				return Manifest{}, nil, nil, err
 			}
-			parsed, err := parseSignatures(data)
+			parsed, _, err := readSignatures(f.Name, data, &b.signatures)
 			if err != nil {
 				return Manifest{}, nil, nil, fmt.Errorf("%s: %w", f.Name, err)
 			}

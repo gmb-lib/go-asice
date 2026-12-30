@@ -13,8 +13,30 @@ place, in front of each file and in the directory at its end: in a made archive 
 reads from the front checks one document, and this library, which goes by the directory, hands out
 another. Bump if you read containers you did not build.
 
+### Added
+
+- **`Coverage`** says for every file of a container how many of its signatures cover it
+  (`Covered`, `Changed`, `Unchecked`) and which files a signature names that are not there
+  (`Missing`). `Inspect` gives the names a signature has, not whether the files still fit them.
+  `NotCoveredByAll` and `Altered` on the result answer which files not every signature covers, and
+  whether the container was changed after signing; `Unread` counts signature files of a form the
+  library does not read.
+
 ### Refused now, accepted before
 
+- **A signature file whose signed references are not in the XML-DSIG form** is refused with
+  `ErrMalformedXAdES` by every function that reads signatures, and so is one nested deeper than
+  256 elements.
+- **A merged signature is held to the Limits** (`ErrTooLarge`, `ErrTooManyEntries`): `AddSignature`,
+  `CoSign` and `BuildContainer`.
+- **A manifest that lists more files than `Limits.MaxEntries`,** beside the row of the container
+  itself, is refused with `ErrTooManyEntries`.
+- **More than `Limits.MaxSignatures` signatures** (new, 1000 unless set) in one container or one
+  call are refused with the new `ErrTooManySignatures`. A signature inside another counts too.
+- **Signature files are what the European validator takes for them:** under `META-INF/` at any
+  depth, `signature` in the name, no `Manifest`, ending `.xml`. Containers that looked unsigned, or
+  had fewer signatures, may now show more. `IsSignatureFile` answers for a name.
+- **Reading a signature file costs no more than its size asks** for files made to cost more.
 - **`Inspect`, `DataObjects`, `ExtractSignatures`, `AddSignature`, `CoSign` and `AddDocuments`**
   refuse a container with two entries of one name: documents, signature files, the manifest or the
   `mimetype`. Folder entries are not compared. The error wraps `ErrInvalidContainer` and the new

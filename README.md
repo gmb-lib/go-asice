@@ -27,26 +27,29 @@ the dependency surface to the standard library.
 | `AddSignature(container, newSignature) ([]byte, error)` | Add a parallel (co-) signature to an existing `.asice` — including one with **zero** signatures so far; derives the next `signatures*.xml` index itself. |
 | `CoSign(original, fileless) ([]byte, error)` | Add the signature(s) from a fileless (hash-only) container as parallel co-signature(s) on a complete container; one-call `ExtractSignatures` + `AddSignature`. |
 | `AddDocuments(container, docs) ([]byte, error)` | Complete a fileless (hash-signed) container by inserting the data objects; verifies filename and digest before inserting. Keeps every other entry the container holds; validates the supplied names as `BuildUnsigned` does. |
-| `ExtractSignatures(container) ([]File, error)` | Return the signature files (`META-INF/*signatures*.xml`) from a container (including a fileless one); output is suitable for `AddSignature`. |
+| `ExtractSignatures(container) ([]File, error)` | Return the XAdES signature files from a container (including a fileless one); output is suitable for `AddSignature`. |
 | `DataObjects(container) ([]File, error)` | Return the container-root data objects (signed files) with their bytes; use to recompute the digests a co-signature must reference. |
 | `Inspect(container) (Manifest, []SignatureInfo, []DataObject, error)` | Enumerate manifest, signatures, and data objects. |
+| `Coverage(container) (ContainerCoverage, error)` | Say for every file how many of the signatures cover it, and which files a signature names that are not there. |
 | `CheckReferences(docs, signatures) error` | Verify signatures reference exactly the supplied documents (count + filename + SHA-2 digest). Two documents of one name are refused (`ErrBadDocumentName`). |
 | `Sniff(data) error` | Strict outer-shape check for untrusted bytes: ZIP magic at offset 0 (rejects prefixed/polyglot files) + a `mimetype` first entry, stored uncompressed, with the exact ASiC-E media type. Shape only — no signature or crypto checks, and entry names are not compared there: `Inspect` does that. |
 | `IsZip(data) bool` | ZIP local-file-header magic at offset 0 (byte check only). Combine with `Sniff` to tell "plain ZIP" apart from "ASiC-E". |
 
 ### Reading untrusted containers — decompression limits
 
-Every container-reading function (`Inspect`, `DataObjects`, `ExtractSignatures`,
+Every container-reading function (`Inspect`, `Coverage`, `DataObjects`, `ExtractSignatures`,
 `AddSignature`, `CoSign`, `AddDocuments`, `Sniff`) decompresses entries under
 **limits**, so a crafted archive (a "zip bomb") cannot exhaust memory: a
-per-entry cap, a total cap across the operation, and an entry-count cap.
+per-entry cap, a total cap across the operation, an entry-count cap, which also
+bounds the rows of the manifest, and a cap on the signatures read.
 Enforcement wraps the readers themselves — the ZIP headers' declared sizes are
 never trusted. Defaults (`DefaultLimits`: 64 MiB per entry, 128 MiB total,
-512 entries) suit real containers; override per call:
+512 entries, 1000 signatures) suit real containers; override per call:
 
 ```go
 _, _, _, err := asice.Inspect(data, asice.WithLimits(asice.Limits{MaxEntryBytes: 8 << 20}))
 // errors.Is(err, asice.ErrTooLarge) / errors.Is(err, asice.ErrTooManyEntries)
+// errors.Is(err, asice.ErrTooManySignatures)
 ```
 
 A non-positive field in `WithLimits` keeps its default, so raising one limit
@@ -92,6 +95,34 @@ if err != nil {
 // Later, a second party co-signs the same data objects:
 updated, err := asice.AddSignature(container, secondXadesBytes)
 ```
+
+### Which files the signatures cover
+
+A container may hold a file that not every signature names, for instance one put
+in after the first signature. `Coverage` gives the number of signatures; for every
+file how many of them cover it (`Covered`: named, and the digest fits), whether
+one names it with a digest that does not fit (`Changed`) and how many name it with
+a digest this library cannot compute (`Unchecked`: an unknown algorithm, or a
+digest over a transformed file); and the names the signatures have that the
+container has not (`Missing`: no entry of that name at all). Only data objects
+are held against their digests. Its methods answer the two questions a caller
+has: `NotCoveredByAll` gives the files that at least one signature does not name,
+and `Altered` says that a file was changed or is missing. `Unread` counts
+signature files of a form this library does not read (CAdES, `.p7s`): nothing is
+known of what they cover. Only digests are
+compared; the signatures themselves are for the validator.
+
+### Which entries are signature files
+
+The rule is the European validator's (DSS): an entry under `META-INF/`, at any
+depth, with `signature` in its name and without `Manifest`, ending `.xml`
+(XAdES, read here) or `.p7s` (CAdES, not read); `IsSignatureFile` answers for a
+name. A file named `META-INF/*signatures*.xml` has to hold a signature; another
+XML file that the rule takes and that holds none is left alone.
+
+A signature that is merged into a container carries the namespaces it stood
+under; what that makes is held to the Limits (`ErrTooLarge`,
+`ErrTooManyEntries`). A signature file nested deeper than 256 elements is refused.
 
 ## What it produces
 

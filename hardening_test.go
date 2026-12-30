@@ -202,7 +202,7 @@ func TestLimits_ExistingAPIUnchangedUnderDefaults(t *testing.T) {
 
 // --- fuzz ---------------------------------------------------------------------
 
-// FuzzSniff and FuzzInspect assert the untrusted-input invariants: never
+// The fuzz targets assert the untrusted-input invariants: never
 // panic, and never read unbounded amounts (tight limits keep fuzz fast).
 func FuzzSniff(f *testing.F) {
 	f.Add([]byte("PK\x03\x04 garbage"))
@@ -218,5 +218,13 @@ func FuzzInspect(f *testing.F) {
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_, _, _, _ = Inspect(data, WithLimits(Limits{MaxEntryBytes: 1 << 16, MaxTotalBytes: 1 << 18, MaxEntries: 64}))
+	})
+}
+
+func FuzzCoverage(f *testing.F) {
+	f.Add([]byte("PK\x03\x04 garbage"))
+	f.Add([]byte{})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		_, _ = Coverage(data, WithLimits(Limits{MaxEntryBytes: 1 << 16, MaxTotalBytes: 1 << 18, MaxEntries: 64}))
 	})
 }

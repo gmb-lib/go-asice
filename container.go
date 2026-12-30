@@ -41,7 +41,8 @@ func BuildContainer(docs, signatures []File, opts *BuildOptions) ([]byte, error)
 			return nil, err
 		}
 	}
-	sigs, err := collectSignatures(signatures)
+	// Beside the documents: the mimetype and the manifest.
+	sigs, err := collectSignatures(signatures, newMergeRoom(DefaultLimits, len(docs)+2))
 	if err != nil {
 		return nil, err
 	}
@@ -152,12 +153,13 @@ func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error
 	}
 
 	// The new signature must target exactly the container's data objects.
-	parsed, err := parseSignatures(newSignature)
+	parsed, err := scanSignatures(newSignature, newMergeRoom(b.limits, len(zr.File)), &b.signatures)
 	if err != nil {
 		return nil, err
 	}
+	digests := fileDigests{}
 	for _, ps := range parsed {
-		if err := verifySignatureTargets(ps.refs, objects); err != nil {
+		if err := verifySignatureTargets(ps.refs, objects, digests); err != nil {
 			return nil, err
 		}
 	}
@@ -222,7 +224,7 @@ func DataObjects(container []byte, opts ...Option) ([]File, error) {
 // verifySignatureTargets checks that a new signature's references match the
 // container's data objects exactly, returning errors wrapping
 // ErrSignatureTargetMismatch.
-func verifySignatureTargets(refs []Reference, objects []File) error {
+func verifySignatureTargets(refs []Reference, objects []File, digests fileDigests) error {
 	byName := make(map[string]File, len(objects))
 	for _, o := range objects {
 		byName[o.Name] = o
@@ -240,7 +242,7 @@ func verifySignatureTargets(refs []Reference, objects []File) error {
 	}
 	for _, ref := range refs {
 		obj := byName[ref.URI]
-		got, err := digestBase64(ref.Algorithm, obj.Data)
+		got, err := digests.of(ref.Algorithm, obj)
 		if err != nil {
 			return err
 		}
