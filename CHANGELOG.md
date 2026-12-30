@@ -4,6 +4,46 @@ Notable changes to this library, newest first. Versions are git tags; this file 
 for whoever bumps the dependency — what changed, and what it means for code that already
 uses it.
 
+## v1.8.0
+
+**A new signature that names a file by a SHA-1 digest is no longer taken, and the XML read in one
+operation is bounded.** `CheckReferences`, and `BuildContainer`, which runs it, passed such a
+signature, though the check is documented as one of SHA-2 digests, and `AddSignature` and `CoSign`
+added it. And a small container whose signature files are full of XML took seconds and gigabytes of
+allocations to read. Bump if you read containers you did not build.
+
+### Added
+
+- **`Limits.MaxXMLBytes`** (48 MiB) and **`Limits.MaxXMLElements`** (100,000 elements and
+  attributes, added up) bound the signature files and the manifest of one operation, all of them
+  together. The elements and attributes are counted before a file is decoded. A caller who sets only
+  other fields has these defaults.
+
+### Refused now, accepted before
+
+- **A SHA-1 digest of a file** is refused by `CheckReferences`, `BuildContainer`, `AddSignature` and
+  `CoSign` with the new `ErrSHA1Digest`, which `errors.Is` also takes for `ErrUnsupportedDigest`. The
+  text names the file and SHA-1. Only the digests of files are looked at, not the algorithm of the
+  signature itself. If your signer still makes such signatures, move it to SHA-256 or stronger before
+  you bump. `BuildContainer` with `SkipReferenceCheck` builds as before.
+- **More XML than the bounds** is refused with `ErrTooLarge` by every function that reads signature
+  files or the manifest. `CheckReferences` and `BuildContainer` take no options and hold to the
+  defaults. If you raised `MaxEntryBytes` to read signature files of more than 48 MiB, raise
+  `MaxXMLBytes` too. A manifest of very many rows is now refused with `ErrTooLarge` before its rows
+  are counted against `MaxEntries`.
+- **A merge that would write more than the bounds** is refused with `ErrTooLarge` and writes nothing:
+  `AddSignature` and `CoSign` count the signature files and the manifest already in the container
+  with what they add, `BuildContainer` what it writes. So a container that already stands at a bound
+  takes no further signature.
+
+Containers already signed with SHA-1 are read and filled as before: `Inspect`, `Coverage`,
+`ExtractSignatures`, `DataObjects` and `AddDocuments` take them, and `AddSignature` and `CoSign` add a
+good new signature beside the old one.
+
+### Fixed
+
+- `MaxEntryBytes` or `MaxTotalBytes` set to `math.MaxInt64` refused every container.
+
 ## v1.7.0
 
 **A container that two readers could read differently is now refused.** A ZIP may hold two entries

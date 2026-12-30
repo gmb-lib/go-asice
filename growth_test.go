@@ -145,7 +145,7 @@ func TestManifestRowsAreBounded(t *testing.T) {
 		t.Errorf("under a higher limit: %v", err)
 	}
 
-	huge := withSignatures(t, []File{a}, manifestOf(100_000))
+	huge := withSignatures(t, []File{a}, manifestOf(40_000)) // under the bound on XML
 	var err error
 	if got := allocated(func() { _, _, _, err = Inspect(huge) }); !errors.Is(err, ErrTooManyEntries) || got > 24<<20 {
 		t.Errorf("a long manifest: %d MiB allocated, %v", got>>20, err)

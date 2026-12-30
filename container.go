@@ -51,6 +51,10 @@ func BuildContainer(docs, signatures []File, opts *BuildOptions) ([]byte, error)
 	if err != nil {
 		return nil, fmt.Errorf("render manifest: %w", err)
 	}
+	held := newSignatureCount(DefaultLimits)
+	if err := held.written(manifest); err != nil {
+		return nil, err
+	}
 
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -68,6 +72,9 @@ func BuildContainer(docs, signatures []File, opts *BuildOptions) ([]byte, error)
 	for i, ps := range sigs {
 		sigXML, err := wrapSignature(ps)
 		if err != nil {
+			return nil, err
+		}
+		if err := held.written(sigXML); err != nil {
 			return nil, err
 		}
 		if err := writeStoredFile(zw, signatureFileName(i), sigXML, zip.Deflate); err != nil {
@@ -136,8 +143,14 @@ func BuildUnsigned(docs []File) ([]byte, error) {
 //
 // The new signature must reference the same data objects the container already
 // holds (same filenames and digests), otherwise an error wrapping
-// ErrSignatureTargetMismatch is returned. The next signatures*.xml index is
-// derived internally — the caller never supplies it.
+// ErrSignatureTargetMismatch is returned. One that names a data object with a
+// SHA-1 digest is refused with ErrSHA1Digest; the signatures the container
+// already holds are not judged. The next signatures*.xml index is derived
+// internally — the caller never supplies it.
+//
+// The new signature is read under the Limits, and what the result would hold as
+// XML, the signature files and manifest already there and the new ones, is held
+// to MaxXMLBytes and MaxXMLElements: more returns ErrTooLarge and no container.
 //
 // The container is read under the decompression Limits (DefaultLimits unless
 // overridden via opts).
@@ -153,6 +166,9 @@ func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error
 	}
 
 	// The new signature must target exactly the container's data objects.
+	if err := b.signatures.bytes(len(newSignature)); err != nil {
+		return nil, err
+	}
 	parsed, err := scanSignatures(newSignature, newMergeRoom(b.limits, len(zr.File)), &b.signatures)
 	if err != nil {
 		return nil, err
@@ -164,6 +180,10 @@ func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error
 		}
 	}
 
+	held, err := heldXML(zr, b.limits)
+	if err != nil {
+		return nil, err
+	}
 	index := nextSignatureIndex(names)
 
 	var buf bytes.Buffer
@@ -180,6 +200,9 @@ func AddSignature(container, newSignature []byte, opts ...Option) ([]byte, error
 	for _, ps := range parsed {
 		sigXML, err := wrapSignature(ps)
 		if err != nil {
+			return nil, err
+		}
+		if err := held.written(sigXML); err != nil {
 			return nil, err
 		}
 		if err := writeStoredFile(zw, signatureFileName(index), sigXML, zip.Deflate); err != nil {
@@ -242,6 +265,9 @@ func verifySignatureTargets(refs []Reference, objects []File, digests fileDigest
 	}
 	for _, ref := range refs {
 		obj := byName[ref.URI]
+		if ref.Algorithm == digestSHA1 {
+			return fmt.Errorf("new signature, reference %q: %w", ref.URI, ErrSHA1Digest)
+		}
 		got, err := digests.of(ref.Algorithm, obj)
 		if err != nil {
 			return err

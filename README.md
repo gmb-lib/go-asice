@@ -24,14 +24,14 @@ the dependency surface to the standard library.
 |---|---|
 | `BuildContainer(docs, signatures, opts) ([]byte, error)` | Assemble a new `.asice` from 1..N documents + 1..N XAdES signatures. Validates names as `BuildUnsigned` does, also with `SkipReferenceCheck`. |
 | `BuildUnsigned(docs) ([]byte, error)` | Assemble a signature-less `.asice` holding 1..N documents (mimetype + data objects + manifest, no `signatures*.xml`). Fixes the data-object order up front; the first signature is then added like any parallel one (`AddSignature` / `CoSign`). Validates names (safe, non-reserved, unique — `ErrBadDocumentName`). |
-| `AddSignature(container, newSignature) ([]byte, error)` | Add a parallel (co-) signature to an existing `.asice` — including one with **zero** signatures so far; derives the next `signatures*.xml` index itself. |
+| `AddSignature(container, newSignature) ([]byte, error)` | Add a parallel (co-) signature to an existing `.asice` — including one with **zero** signatures so far; derives the next `signatures*.xml` index itself. A new signature that names a file by SHA-1 is refused (`ErrSHA1Digest`), by `CoSign` too; the signatures already there are not judged. |
 | `CoSign(original, fileless) ([]byte, error)` | Add the signature(s) from a fileless (hash-only) container as parallel co-signature(s) on a complete container; one-call `ExtractSignatures` + `AddSignature`. |
 | `AddDocuments(container, docs) ([]byte, error)` | Complete a fileless (hash-signed) container by inserting the data objects; verifies filename and digest before inserting. Keeps every other entry the container holds; validates the supplied names as `BuildUnsigned` does. |
 | `ExtractSignatures(container) ([]File, error)` | Return the XAdES signature files from a container (including a fileless one); output is suitable for `AddSignature`. |
 | `DataObjects(container) ([]File, error)` | Return the container-root data objects (signed files) with their bytes; use to recompute the digests a co-signature must reference. |
 | `Inspect(container) (Manifest, []SignatureInfo, []DataObject, error)` | Enumerate manifest, signatures, and data objects. |
 | `Coverage(container) (ContainerCoverage, error)` | Say for every file how many of the signatures cover it, and which files a signature names that are not there. |
-| `CheckReferences(docs, signatures) error` | Verify signatures reference exactly the supplied documents (count + filename + SHA-2 digest). Two documents of one name are refused (`ErrBadDocumentName`). |
+| `CheckReferences(docs, signatures) error` | Verify signatures reference exactly the supplied documents (count + filename + SHA-2 digest). A file named with a SHA-1 digest is refused (`ErrSHA1Digest`, also `ErrUnsupportedDigest`), by `BuildContainer` too; a container already signed that way is still read and filled. Two documents of one name are refused (`ErrBadDocumentName`). |
 | `Sniff(data) error` | Strict outer-shape check for untrusted bytes: ZIP magic at offset 0 (rejects prefixed/polyglot files) + a `mimetype` first entry, stored uncompressed, with the exact ASiC-E media type. Shape only — no signature or crypto checks, and entry names are not compared there: `Inspect` does that. |
 | `IsZip(data) bool` | ZIP local-file-header magic at offset 0 (byte check only). Combine with `Sniff` to tell "plain ZIP" apart from "ASiC-E". |
 
@@ -41,10 +41,16 @@ Every container-reading function (`Inspect`, `Coverage`, `DataObjects`, `Extract
 `AddSignature`, `CoSign`, `AddDocuments`, `Sniff`) decompresses entries under
 **limits**, so a crafted archive (a "zip bomb") cannot exhaust memory: a
 per-entry cap, a total cap across the operation, an entry-count cap, which also
-bounds the rows of the manifest, and a cap on the signatures read.
+bounds the rows of the manifest, a cap on the signatures read, and two on the XML
+of the signature files and the manifest, all of them together: bytes, and elements
+and attributes. `AddSignature`, `CoSign` and `BuildContainer` write no container
+that would be over the last two.
 Enforcement wraps the readers themselves — the ZIP headers' declared sizes are
 never trusted. Defaults (`DefaultLimits`: 64 MiB per entry, 128 MiB total,
-512 entries, 1000 signatures) suit real containers; override per call:
+512 entries, 1000 signatures, 48 MiB of XML with 100,000 elements and attributes) suit real
+containers, also a signature with a large revocation list in it. A small file made to cost much is
+still read for up to a second under them; where anybody may send one, set `MaxXMLBytes` lower.
+Override per call:
 
 ```go
 _, _, _, err := asice.Inspect(data, asice.WithLimits(asice.Limits{MaxEntryBytes: 8 << 20}))
@@ -154,11 +160,11 @@ Mismatches return sentinel errors (use `errors.Is`):
 
 `ErrFileCountMismatch`, `ErrFilenameMismatch`, `ErrDigestMismatch`,
 `ErrSignatureTargetMismatch` (parallel signing), `ErrMalformedXAdES`,
-`ErrUnsupportedDigest`, `ErrInvalidContainer`, `ErrNoDocuments`,
+`ErrUnsupportedDigest`, `ErrSHA1Digest` (with `ErrUnsupportedDigest`), `ErrInvalidContainer`, `ErrNoDocuments`,
 `ErrNoSignatures`, `ErrBadDocumentName` (document name validation),
 `ErrDuplicateEntry` (two entries of one name, with `ErrInvalidContainer`),
 `ErrAmbiguousArchive` (an archive with two readings, with `ErrInvalidContainer`),
-`ErrTooLarge` / `ErrTooManyEntries` (decompression limits).
+`ErrTooLarge` / `ErrTooManyEntries` (decompression and XML limits).
 
 ## Scope / non-goals
 

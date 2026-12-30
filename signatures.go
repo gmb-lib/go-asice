@@ -1,6 +1,7 @@
 package asice
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/xml"
 	"errors"
@@ -60,6 +61,36 @@ func readSignatures(name string, data []byte, count *signatureCount) (parsed []p
 	return parsed, true, err
 }
 
+// heldXML counts the XML that stands in a container already, so that what is
+// added to it can be held to the bounds together with it.
+func heldXML(zr *zip.Reader, limits Limits) (*signatureCount, error) {
+	b := newBudget(limits)
+	for _, f := range zr.File {
+		if f.Name != manifestPath && !isSignatureFile(f.Name) {
+			continue
+		}
+		data, err := b.readXML(f)
+		if err != nil {
+			return nil, err
+		}
+		if err := b.signatures.markup(data); err != nil {
+			return nil, err
+		}
+	}
+
+	return &b.signatures, nil
+}
+
+// written counts one more XML file of a container that is being written: a
+// reader of it counts the same.
+func (c *signatureCount) written(data []byte) error {
+	if err := c.bytes(len(data)); err != nil {
+		return err
+	}
+
+	return c.markup(data)
+}
+
 // nextSignatureIndex derives the next free signature-file index by scanning the
 // existing entry names: it returns one past the highest index in use, or
 // 0 if there are no signature files yet. Files named in another way leave the
@@ -104,8 +135,11 @@ func wrapSignature(ps parsedSignature) ([]byte, error) {
 // signatures*.xml on assembly).
 func collectSignatures(signatures []File, room *mergeRoom) ([]parsedSignature, error) {
 	var all []parsedSignature
-	count := signatureCount{limit: room.limits.MaxSignatures}
+	count := newSignatureCount(room.limits)
 	for _, sf := range signatures {
+		if err := count.bytes(len(sf.Data)); err != nil {
+			return nil, fmt.Errorf("signature %q: %w", sf.Name, err)
+		}
 		parsed, err := scanSignatures(sf.Data, room, &count)
 		if err != nil {
 			return nil, fmt.Errorf("signature %q: %w", sf.Name, err)

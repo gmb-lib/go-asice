@@ -67,10 +67,15 @@ type xmlFileEntry struct {
 
 // parseManifest reads a META-INF/manifest.xml: the file-entry children of its
 // root element. It stops at the first row past most (zero: no bound) with
-// ErrTooManyEntries.
-func parseManifest(data []byte, most int) (Manifest, error) {
+// ErrTooManyEntries. Its elements and attributes are counted in count before it
+// is decoded.
+func parseManifest(data []byte, most int, count *signatureCount) (Manifest, error) {
 	invalid := func(err error) (Manifest, error) {
 		return Manifest{}, fmt.Errorf("%w: manifest.xml: %w", ErrInvalidContainer, err)
+	}
+
+	if err := count.markup(data); err != nil {
+		return Manifest{}, fmt.Errorf("manifest.xml: %w", err)
 	}
 
 	dec := xml.NewDecoder(bytes.NewReader(data))

@@ -24,7 +24,10 @@
 //     supplied documents (count, filename, and SHA-2 digest match).
 package asice
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 // Container media type and well-known container paths.
 const (
@@ -86,6 +89,9 @@ var (
 	ErrMalformedXAdES = errors.New("asice: malformed XAdES signature")
 	// ErrUnsupportedDigest: a ds:DigestMethod algorithm is not supported.
 	ErrUnsupportedDigest = errors.New("asice: unsupported digest algorithm")
+	// ErrSHA1Digest: a signature names a file by a SHA-1 digest, which the
+	// reference check refuses. errors.Is takes it for ErrUnsupportedDigest too.
+	ErrSHA1Digest = fmt.Errorf("%w: SHA-1", ErrUnsupportedDigest)
 	// ErrInvalidContainer: the input bytes are not a readable ASiC-E container.
 	ErrInvalidContainer = errors.New("asice: invalid container")
 	// ErrNoSignatures: an operation requires at least one signature but none
